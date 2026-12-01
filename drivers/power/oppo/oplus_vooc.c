@@ -123,17 +123,22 @@ static bool oplus_vooc_is_battemp_exit(void)
 void oplus_vooc_battery_update(void)
 {
 	struct oplus_vooc_chip *chip = g_vooc_chip;
-/*
-		if (!chip) {
-			chg_err("  g_vooc_chip is NULL\n");
-			return ;
-		}
-*/
+	static struct power_supply *ac_psy = NULL;
+
+	if (!chip)
+		return;
+
 	if (!chip->batt_psy) {
 		chip->batt_psy = power_supply_get_by_name("battery");
 	}
+	if (!ac_psy) {
+		ac_psy = power_supply_get_by_name("ac");
+	}
 	if (chip->batt_psy) {
 		power_supply_changed(chip->batt_psy);
+	}
+	if (ac_psy) {
+		power_supply_changed(ac_psy);
 	}
 }
 

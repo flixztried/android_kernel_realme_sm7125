@@ -251,33 +251,50 @@ static bool oplus_chg_is_vooc_connected(struct oplus_chg_chip *chip)
 		|| oplus_vooc_get_fast_chg_type() != FASTCHG_CHARGER_TYPE_UNKOWN;
 }
 
+static bool oplus_chg_is_source_active(struct oplus_chg_chip *chip, bool is_ac)
+{
+	if (!chip)
+		return false;
+
+	return chip->charger_exist
+		|| (is_ac && chip->ac_online)
+		|| oplus_vooc_get_fastchg_started();
+}
+
 static int oplus_get_chg_current_max_ua(struct oplus_chg_chip *chip, bool is_ac)
 {
 	int curr_ma;
 
-	if (!chip || !chip->charger_exist)
+	if (!oplus_chg_is_source_active(chip, is_ac))
 		return 0;
 
-	curr_ma = chip->icharging;
-	if (curr_ma == 0) {
-		curr_ma = oplus_vooc_get_fastchg_started()
-			? oplus_gauge_get_prev_batt_current()
-			: oplus_gauge_get_batt_current();
-	}
+	curr_ma = oplus_vooc_get_fastchg_started()
+		? oplus_gauge_get_prev_batt_current()
+		: oplus_gauge_get_batt_current();
+	if (curr_ma == 0 && chip->icharging < 0)
+		curr_ma = chip->icharging;
+	if (curr_ma < 0)
+		chip->icharging = curr_ma;
 
 	/* In oplus gauge, negative current means charging; positive means discharging/idle */
 	return (curr_ma < 0) ? (-curr_ma * 1000) : 0;
 }
 
-static int oplus_get_chg_voltage_max_uv(struct oplus_chg_chip *chip)
+static int oplus_get_chg_voltage_max_uv(struct oplus_chg_chip *chip, bool is_ac)
 {
 	int batt_v;
 	int mv;
 
-	if (!chip || !chip->charger_exist)
+	if (!oplus_chg_is_source_active(chip, is_ac))
 		return 0;
 
-	batt_v = chip->batt_volt * (chip->vbatt_num == 2 ? 2 : 1);
+	batt_v = chip->batt_volt;
+	if (batt_v <= 0) {
+		batt_v = oplus_vooc_get_fastchg_started()
+			? oplus_gauge_get_prev_batt_mvolts()
+			: oplus_gauge_get_batt_mvolts();
+	}
+	batt_v *= (chip->vbatt_num == 2 ? 2 : 1);
 	mv = batt_v > 0 ? batt_v : (chip->charger_volt > 0 ? chip->charger_volt : oplus_chg_get_charger_voltage());
 
 	return (mv > 0) ? (mv * 1000) : 0;
@@ -405,7 +422,7 @@ int oplus_usb_get_property(struct power_supply *psy,
 		val->intval = oplus_get_chg_current_max_ua(chip, false);
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
-		val->intval = oplus_get_chg_voltage_max_uv(chip);
+		val->intval = oplus_get_chg_voltage_max_uv(chip, false);
 		break;
 	default:
 		return -EINVAL;
@@ -456,7 +473,7 @@ int oplus_ac_get_property(struct power_supply *psy,
 			val->intval = oplus_get_chg_current_max_ua(chip, true);
 			break;
 		case POWER_SUPPLY_PROP_VOLTAGE_MAX:
-			val->intval = oplus_get_chg_voltage_max_uv(chip);
+			val->intval = oplus_get_chg_voltage_max_uv(chip, true);
 			break;
 #ifdef CONFIG_OPLUS_FAST2NORMAL_CHG
 		case POWER_SUPPLY_PROP_FAST2NORMAL_CHG:
