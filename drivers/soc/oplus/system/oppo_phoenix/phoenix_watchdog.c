@@ -143,6 +143,7 @@ int phx_is_long_time(void)
     if (size < 0) {
         PHX_KLOG_ERROR("data_info %s size %ld", data_info, size);
         set_fs(old_fs);
+        filp_close(opfile, NULL);
         return -1;
     }
     set_fs(old_fs);

@@ -127,7 +127,7 @@ static void _sde_core_perf_calc_doze_suspend(struct drm_crtc *crtc,
 		perf->max_per_pipe_ib[SDE_POWER_HANDLE_DBUS_ID_EBI] =
 		  old_perf->max_per_pipe_ib[SDE_POWER_HANDLE_DBUS_ID_EBI];
 
-		if (!old_perf->core_clk_rate)
+		if (!perf->core_clk_rate)
 			perf->core_clk_rate = old_perf->core_clk_rate;
 
 		for (i = 0; i < new_cstate->num_connectors; i++) {

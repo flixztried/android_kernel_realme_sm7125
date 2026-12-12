@@ -518,6 +518,10 @@ static ssize_t oppo_display_set_hbm(struct kobject *kobj,
 	printk(KERN_INFO "%s oppo_display_set_hbm = %d\n", __func__, temp_save);
 
 	if (get_oppo_display_power_status() != OPPO_DISPLAY_POWER_ON) {
+		if (temp_save == 0) {
+			__oppo_display_set_hbm(0);
+			return count;
+		}
 		printk(KERN_ERR
 			"%s oppo_display_set_hbm = %d, but now display panel status is not on\n",
 			__func__, temp_save);
