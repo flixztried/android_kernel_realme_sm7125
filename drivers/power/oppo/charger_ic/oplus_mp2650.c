@@ -80,11 +80,17 @@ extern void mt_power_off(void);
 struct chip_mp2650 *charger_ic = NULL;
 int reg_access_allow = 0;
 int mp2650_reg = 0;
-static int aicl_result = 500;
+static int aicl_result = OPCHG_INPUT_CURRENT_LIMIT_USB_MA;
 void mp2650_wireless_set_mps_otg_en_val(int value);
 int mp2650_get_vbus_voltage(void);
+static int mp2650_read_vbus_voltage(void);
 
 static DEFINE_MUTEX(mp2650_i2c_access);
+static DEFINE_MUTEX(mp2650_aicl_lock);
+
+void __attribute__((weak)) oplus_mark_input_current_configured(void)
+{
+}
 
 
 static int __tongfeng_test_mp2650_write_reg(int reg, int val)
@@ -325,9 +331,65 @@ int mp2650_set_vindpm_vol(int vol)//default 4.5V
     return rc;
 }
 
-int mp2650_usbin_input_current_limit[] = {
-    500,    900,    1200,   1500,   1700,   2000,
+#define MP2650_PD_RETRY_MAX_SETTLED_MA	2200
+#define MP2650_PD_AICL_REFINE_MARGIN_MV	100
+#define MP2650_VINDPM_HOLD_MARGIN_MV	150
+#define MP2650_PD_HIGH_CURRENT_MA	2000
+#define MP2650_PD_HW_AICL_POINT_MV	4320
+#define MP2650_PD_SW_AICL_POINT_MV	4350
+
+static const int mp2650_aicl_steps_ma[] = {
+	500, 900, 1200, 1500, 1700, 2000, 2400, 3000,
 };
+
+static int mp2650_get_icl_ma(void)
+{
+	int reg_val = 0;
+	int rc;
+
+	rc = mp2650_read_reg(REG00_MP2650_ADDRESS, &reg_val);
+	if (rc < 0)
+		return rc;
+
+	return (reg_val & REG00_MP2650_1ST_CURRENT_LIMIT_MASK) *
+	       REG00_MP2650_1ST_CURRENT_LIMIT_STEP;
+}
+
+static int mp2650_set_icl_ma(int current_ma)
+{
+	int reg_val = current_ma / REG00_MP2650_1ST_CURRENT_LIMIT_STEP;
+	int rc;
+
+	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, reg_val,
+				     REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
+	if (rc < 0)
+		return rc;
+
+	return mp2650_config_interface(REG0F_MP2650_ADDRESS, reg_val,
+				       REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
+}
+
+static int mp2650_step_down_icl_ma(int from_ma, int to_ma)
+{
+	int rc = 0;
+	int idx;
+
+	if (from_ma <= to_ma)
+		return mp2650_set_icl_ma(to_ma);
+
+	for (idx = ARRAY_SIZE(mp2650_aicl_steps_ma) - 1; idx >= 0; idx--) {
+		int step_ma = mp2650_aicl_steps_ma[idx];
+
+		if (step_ma >= from_ma || step_ma <= to_ma)
+			continue;
+		rc = mp2650_set_icl_ma(step_ma);
+		if (rc)
+			return rc;
+		usleep_range(10000, 12000);
+	}
+
+	return mp2650_set_icl_ma(to_ma);
+}
 
 int mp2650_input_Ilimit_disable(void)
 {
@@ -341,63 +403,57 @@ int mp2650_input_Ilimit_disable(void)
     return rc;
 }
 
-int mp2650_get_pre_icl_index(void)
+static int mp2650_read_aicl_voltage(void)
 {
-    int reg_val = 0;
-    int icl_index = 0;
-    int rc = 0;
-    struct chip_mp2650 *chip = charger_ic;
-
-    if (atomic_read(&chip->charger_suspended) == 1)
-        return 0;
-
-    rc = mp2650_read_reg(REG00_MP2650_ADDRESS, &reg_val);
-    if (rc) {
-        chg_err("Couldn't read REG00_mp2650_ADDRESS rc = %d\n", rc);
-        return icl_index;
-    }
-
-    reg_val &= REG00_MP2650_1ST_CURRENT_LIMIT_MASK;
-   
-    switch (reg_val) {
-        case REG00_MP2650_1ST_CURRENT_LIMIT_500MA:
-            icl_index = 0;
-            break;
-        case REG00_MP2650_1ST_CURRENT_LIMIT_900MA:
-            icl_index = 1;
-            break;
-        case REG00_MP2650_1ST_CURRENT_LIMIT_1100MA:
-            icl_index = 2;
-            break;
-        case REG00_MP2650_1ST_CURRENT_LIMIT_1400MA:
-            icl_index = 3;
-            break;
-        case REG00_MP2650_1ST_CURRENT_LIMIT_1600MA:
-            icl_index = 4;
-            break;
-        case REG00_MP2650_1ST_CURRENT_LIMIT_1900MA:
-            icl_index = 5;
-            break;
-        default:
-            icl_index = 0;
-            break;
-    }
-    chg_debug( "pre icl=%d setting %02x\n", mp2650_usbin_input_current_limit[icl_index], icl_index);
-    return icl_index;
+#ifdef CONFIG_OPLUS_CHARGER_MTK
+	return battery_meter_get_charger_voltage();
+#else
+	return mp2650_read_vbus_voltage();
+#endif
 }
 
-
-
-int mp2650_get_charger_vol(void)
+static void mp2650_effective_aicl_points(struct chip_mp2650 *chip,
+					 bool pd_active, int pd_ma,
+					 int *hw_mv, int *sw_mv)
 {
-    int chg_vol = 0;
+	int base_hw = READ_ONCE(chip->hw_aicl_point);
+	int base_sw = READ_ONCE(chip->sw_aicl_point);
 
-#ifdef CONFIG_OPLUS_CHARGER_MTK
-    chg_vol = battery_meter_get_charger_voltage();
-#else
-    chg_vol = mp2650_get_vbus_voltage();
-#endif
-    return chg_vol;
+	if (pd_active && pd_ma >= MP2650_PD_HIGH_CURRENT_MA) {
+		base_hw = min(base_hw, MP2650_PD_HW_AICL_POINT_MV);
+		base_sw = min(base_sw, MP2650_PD_SW_AICL_POINT_MV);
+	}
+	if (hw_mv)
+		*hw_mv = base_hw;
+	if (sw_mv)
+		*sw_mv = base_sw;
+}
+
+static bool mp2650_pd_aicl_can_retry(void)
+{
+	struct chip_mp2650 *chip = charger_ic;
+	int pd_ma, sw_mv;
+
+	if (!chip || atomic_read(&chip->charger_suspended) ||
+	    !READ_ONCE(chip->pd_aicl_voltage_limited))
+		return false;
+
+	pd_ma = oplus_chg_get_pd_icl_ma();
+	mp2650_effective_aicl_points(chip, pd_ma >= 0, pd_ma, NULL, &sw_mv);
+	return mp2650_read_aicl_voltage() >= sw_mv;
+}
+
+static int mp2650_cap_icl_ma(int limit_ma, bool *pd_was_active, int *pd_ma_out)
+{
+	int pd_ma = oplus_chg_get_pd_icl_ma();
+
+	if (pd_ma_out)
+		*pd_ma_out = pd_ma;
+	if (pd_ma < 0)
+		return limit_ma;
+
+	*pd_was_active = true;
+	return min(limit_ma, rounddown(pd_ma, REG00_MP2650_1ST_CURRENT_LIMIT_STEP));
 }
 
 int mp2650_input_current_limit_ctrl_by_vooc_write(int current_ma)
@@ -441,193 +497,183 @@ int mp2650_input_current_limit_ctrl_by_vooc_write(int current_ma)
 
 	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, tmp << REG00_MP2650_1ST_CURRENT_LIMIT_SHIFT, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
 	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, tmp << REG0F_MP2650_2ND_CURRENT_LIMIT_SHIFT, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
+	if (!rc)
+		oplus_mark_input_current_configured();
 
 	return rc;
 }
 
 int mp2650_input_current_limit_write(int current_ma)
 {
-	int i = 0, rc = 0;
-    	int chg_vol = 0;
-    	int pre_icl_index = 0;
-	int sw_aicl_point = 0;
 	struct chip_mp2650 *chip = charger_ic;
+	int requested_ma, target_ma, stable_ma, programmed_ma = -1;
+	int initial_pd_ma, pd_ma, current_hw_ma;
+	int voltage_mv = 0, threshold_mv, eff_hw_mv;
+	int rc = 0, write_rc;
+	bool pd_was_active = false, skip_ramp = false, resuming = false;
+	bool vindpm_held = false;
+	unsigned int index;
 
-	if(atomic_read(&chip->charger_suspended) == 1) {
-		return 0;
+	if (!chip)
+		return -ENODEV;
+	if (current_ma < 0)
+		return -EINVAL;
+
+	mutex_lock(&mp2650_aicl_lock);
+	WRITE_ONCE(chip->pd_aicl_voltage_limited, false);
+	if (atomic_read(&chip->charger_suspended)) {
+		rc = -EAGAIN;
+		goto unlock;
 	}
 
-	for (i = ARRAY_SIZE(mp2650_usbin_input_current_limit) - 1; i >= 0; i--) {
-        	if (mp2650_usbin_input_current_limit[i] <= current_ma) {
-            		break;
-       		} else if (i == 0) {
-            		break;
-        	}
-   	}
+	requested_ma = min(current_ma,
+			mp2650_aicl_steps_ma[ARRAY_SIZE(mp2650_aicl_steps_ma) - 1]);
+	requested_ma = rounddown(requested_ma, REG00_MP2650_1ST_CURRENT_LIMIT_STEP);
+	target_ma = mp2650_cap_icl_ma(requested_ma, &pd_was_active, &initial_pd_ma);
+	if (target_ma <= 0)
+		goto unlock;
+	pd_ma = initial_pd_ma;
+	stable_ma = min(target_ma, mp2650_aicl_steps_ma[0]);
+	mp2650_effective_aicl_points(chip, pd_was_active, initial_pd_ma,
+				     &eff_hw_mv, &threshold_mv);
+	current_hw_ma = mp2650_get_icl_ma();
 
-	chg_debug( "usb input max current limit=%d setting %02x\n", current_ma, i);
-  	
-	pre_icl_index = mp2650_get_pre_icl_index();
-	if (pre_icl_index < 2) {
-        	//<1.2A, have been set 500 in bqmp2650_hardware_init
-    	} else {
-        	for (i = pre_icl_index - 1; i > 0; i--) {
-            		switch(i) {
-                	case 1:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 2:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 3:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 4:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 5:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	default:
-                    		break;
-            		 }
-            	msleep(50);
-          	}
+	if (current_hw_ma > 0 && target_ma > mp2650_aicl_steps_ma[0]) {
+		voltage_mv = mp2650_read_aicl_voltage();
+		if (voltage_mv < 0) {
+			rc = voltage_mv;
+			goto unlock;
+		}
+		if (voltage_mv >= threshold_mv) {
+			if (current_hw_ma >= target_ma) {
+				stable_ma = target_ma;
+				programmed_ma = current_hw_ma;
+				skip_ramp = true;
+			} else if (current_hw_ma > mp2650_aicl_steps_ma[0]) {
+				stable_ma = current_hw_ma;
+				programmed_ma = current_hw_ma;
+				resuming = true;
+			}
+		}
 	}
 
-	sw_aicl_point = chip->sw_aicl_point;
-	
-	i = 0; /* 500 */
-    	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-    	msleep(90);
-	chg_vol = mp2650_get_charger_vol();
-    	if (chg_vol < sw_aicl_point) {
-        	chg_debug( "use 500 here\n");
-        	goto aicl_end;
-    	} else if (current_ma < 900)
-        	goto aicl_end;
-
-    	i = 1; /* 900 */
-    	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-    	msleep(90);
-    	chg_vol = mp2650_get_charger_vol();
-   	if (chg_vol < sw_aicl_point) {
-        	i = i - 1;
-        	goto aicl_pre_step;
-    	} else if (current_ma < 1200)
-        	goto aicl_end;
-
-    	i = 2; /* 1200 */
-    	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1200MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1200MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-    	msleep(90);
-	chg_vol = mp2650_get_charger_vol();
-	if (chg_vol < sw_aicl_point) {
-	        i = i - 1;
-	        goto aicl_pre_step;
+	if (!skip_ramp && target_ma > mp2650_aicl_steps_ma[0] &&
+	    threshold_mv > MP2650_VINDPM_HOLD_MARGIN_MV) {
+		if (!mp2650_set_vindpm_vol(threshold_mv -
+					   MP2650_VINDPM_HOLD_MARGIN_MV))
+			vindpm_held = true;
 	}
 
-	i = 3; /* 1350 */
-	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1350MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1350MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-	msleep(130);
-	chg_vol = mp2650_get_charger_vol();
-	chg_err("the i=3 chg_vol: %d\n", chg_vol);
-	if (chg_vol < sw_aicl_point) {
-        	i = i - 2; //We DO NOT use 1.2A here
-        	goto aicl_pre_step;
-    	} else if (current_ma < 1350) {
-        	i = i - 1; //We use 1.2A here
-        	goto aicl_end;
+	for (index = 0; !skip_ramp && index < ARRAY_SIZE(mp2650_aicl_steps_ma); index++) {
+		int probe_ma = min(target_ma, mp2650_aicl_steps_ma[index]);
+		int step_pd_ma;
+
+		if (resuming && probe_ma <= current_hw_ma)
+			continue;
+
+		if (mp2650_cap_icl_ma(target_ma, &pd_was_active, &step_pd_ma) < target_ma &&
+		    step_pd_ma != initial_pd_ma) {
+			rc = -EAGAIN;
+			break;
+		}
+
+		rc = mp2650_set_icl_ma(probe_ma);
+		if (rc)
+			break;
+
+		programmed_ma = probe_ma;
+		if (target_ma <= mp2650_aicl_steps_ma[0])
+			break;
+
+		msleep(probe_ma <= 900 ? 90 : 55);
+		voltage_mv = mp2650_read_aicl_voltage();
+		if (voltage_mv < 0) {
+			rc = voltage_mv;
+			break;
+		}
+		if (index == 0 && voltage_mv < threshold_mv) {
+			msleep(60);
+			voltage_mv = mp2650_read_aicl_voltage();
+			if (voltage_mv < 0) {
+				rc = voltage_mv;
+				break;
+			}
+		}
+		if (voltage_mv < threshold_mv)
+			break;
+
+		stable_ma = probe_ma;
+		if (probe_ma == target_ma)
+			break;
 	}
 
-   	i = 4; /* 1500 */
-   	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1500MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1500MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-    	msleep(50);
-    	chg_vol = mp2650_get_charger_vol();
-    	if (chg_vol < sw_aicl_point) {
-        	i = i - 3; //We DO NOT use 1.2A here
-        	goto aicl_pre_step;
-    	} else if (current_ma < 1500) {
-        	i = i - 2; //We use 1.2A here
-        	goto aicl_end;
-    	} else if (current_ma < 2000) {
-		i = i - 1;
-        	goto aicl_end;
+	/*
+	 * Probe one smaller step after a marginal PD sag. Keep the last
+	 * stable limit if this step also falls below the voltage threshold.
+	 */
+	if (!skip_ramp && !rc && pd_was_active &&
+	    voltage_mv >= threshold_mv - MP2650_PD_AICL_REFINE_MARGIN_MV &&
+	    voltage_mv < threshold_mv &&
+	    stable_ma > mp2650_aicl_steps_ma[0] &&
+	    stable_ma <= MP2650_PD_RETRY_MAX_SETTLED_MA &&
+	    programmed_ma - stable_ma > REG00_MP2650_1ST_CURRENT_LIMIT_STEP &&
+	    mp2650_cap_icl_ma(target_ma, &pd_was_active, NULL) == target_ma) {
+		int probe_ma = stable_ma + (programmed_ma - stable_ma) / 2;
+		int probe_mv;
+
+		probe_ma = rounddown(probe_ma, REG00_MP2650_1ST_CURRENT_LIMIT_STEP);
+		rc = mp2650_set_icl_ma(probe_ma);
+		if (!rc) {
+			programmed_ma = probe_ma;
+			msleep(55);
+			probe_mv = mp2650_read_aicl_voltage();
+			if (probe_mv < 0)
+				rc = probe_mv;
+			else if (probe_mv >= threshold_mv)
+				stable_ma = probe_ma;
+
+			chg_debug("PD AICL intermediate %d mA, input %d mV, threshold %d mV\n",
+				  probe_ma, probe_mv, threshold_mv);
+		}
 	}
 
-    	i = 5; /* 1700 */
-    	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1700MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1700MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-    	msleep(90);
-    	chg_vol = mp2650_get_charger_vol();
-    	if (chg_vol < sw_aicl_point) {
-        	i = i - 3; //1.2
-        	goto aicl_pre_step;
-    	}
+	/* A new PD vote can arrive while a probe is settling. */
+	stable_ma = min(stable_ma, mp2650_cap_icl_ma(target_ma, &pd_was_active, &pd_ma));
 
-    	i = 6; /* 2000 */
-    	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_2000MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_2000MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-    	msleep(90);
-    	chg_vol = mp2650_get_charger_vol();
-    	if (chg_vol < sw_aicl_point) {
-        	i = i - 3; //1.5
-        	goto aicl_pre_step;
-    	} else if (current_ma < 2000) {
-		i = i - 1;
-        	goto aicl_end;
-	} else {
-		i = 5;
-		goto aicl_end;
+	if (rc || programmed_ma != stable_ma) {
+		write_rc = mp2650_step_down_icl_ma(
+			programmed_ma > 0 ? programmed_ma : current_hw_ma,
+			stable_ma);
+		if (write_rc) {
+			rc = write_rc;
+			goto restore_vindpm;
+		}
 	}
 
-aicl_pre_step:
-	chg_debug( "usb input max current limit aicl chg_vol=%d j[%d]=%d sw_aicl_point:%d aicl_pre_step\n", chg_vol, i, mp2650_usbin_input_current_limit[i], sw_aicl_point);
-	goto aicl_rerun;
-aicl_end:
-	chg_debug( "usb input max current limit aicl chg_vol=%d j[%d]=%d sw_aicl_point:%d aicl_end\n", chg_vol, i, mp2650_usbin_input_current_limit[i], sw_aicl_point);
-	goto aicl_rerun;
-aicl_rerun:
-	aicl_result = mp2650_usbin_input_current_limit[i];
-	switch (i) {
-		case 0:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 1:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 2:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 3:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 4:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 5:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		default:
-			break;
+	WRITE_ONCE(aicl_result, stable_ma);
+	oplus_mark_input_current_configured();
+	chg_debug("AICL target %d mA, settled %d mA, input %d mV, threshold %d mV\n",
+		  target_ma, stable_ma, voltage_mv, threshold_mv);
+	if (!rc && pd_was_active && target_ma == requested_ma &&
+	    (pd_ma < 0 || pd_ma > 0) &&
+	    voltage_mv > 0 && voltage_mv < threshold_mv && stable_ma < target_ma &&
+	    stable_ma <= MP2650_PD_RETRY_MAX_SETTLED_MA)
+		WRITE_ONCE(chip->pd_aicl_voltage_limited, true);
+	/* Let the caller reapply its policy only when the PD vote changed mid-ramp. */
+	if (!rc && pd_ma != initial_pd_ma)
+		rc = -EAGAIN;
+
+restore_vindpm:
+	if (vindpm_held || !rc) {
+		mp2650_effective_aicl_points(chip, pd_was_active, pd_ma,
+					     &eff_hw_mv, NULL);
+		write_rc = mp2650_set_vindpm_vol(eff_hw_mv);
+		if (!rc)
+			rc = write_rc;
 	}
-		
-	mp2650_set_vindpm_vol(chip->hw_aicl_point);
+
+unlock:
+	mutex_unlock(&mp2650_aicl_lock);
 	return rc;
 }
 
@@ -658,7 +704,7 @@ int mp2650_charging_current_write_fast(int chg_cur)
  */
 int mp2650_chg_get_dyna_aicl_result(void)
 {
-    return aicl_result;
+	return READ_ONCE(aicl_result);
 }
 #endif /* CONFIG_OPLUS_SHORT_C_BATT_CHECK */
 
@@ -666,16 +712,21 @@ int mp2650_chg_get_dyna_aicl_result(void)
 void mp2650_set_aicl_point(int vbatt)
 {
     struct chip_mp2650 *chip = charger_ic;
+	int pd_ma, eff_hw_mv;
 
 	if(chip->hw_aicl_point == 4440 && vbatt > 4140) {
 		chip->hw_aicl_point = 4520;
 		chip->sw_aicl_point = 4535;
-		mp2650_set_vindpm_vol(chip->hw_aicl_point);
 	} else if(chip->hw_aicl_point == 4520 && vbatt < 4000) {
 		chip->hw_aicl_point = 4440;
 		chip->sw_aicl_point = 4500;
-		mp2650_set_vindpm_vol(chip->hw_aicl_point);
+	} else {
+		return;
 	}
+
+	pd_ma = oplus_chg_get_pd_icl_ma();
+	mp2650_effective_aicl_points(chip, pd_ma >= 0, pd_ma, &eff_hw_mv, NULL);
+	mp2650_set_vindpm_vol(eff_hw_mv);
 }
 
 int mp2650_set_enable_volatile_writes(void)
@@ -953,50 +1004,52 @@ int mp2650_check_charging_enable(void)
 	return charging_enable;	
 }
 
+static int mp2650_read_adc_pair(int reg, int *low, int *high)
+{
+	struct chip_mp2650 *chip = charger_ic;
+	int rc;
+
+	if (!chip)
+		return -ENODEV;
+
+	mutex_lock(&mp2650_i2c_access);
+	if (atomic_read(&chip->charger_suspended)) {
+		rc = -EAGAIN;
+	} else {
+		rc = __mp2650_read_reg(reg, low);
+		if (!rc)
+			rc = __mp2650_read_reg(reg + 1, high);
+	}
+	mutex_unlock(&mp2650_i2c_access);
+
+	return rc;
+}
+
+static int mp2650_read_vbus_voltage(void)
+{
+	int low, high, rc;
+
+	rc = mp2650_read_adc_pair(REG1C1D_MP2650_ADDRESS, &low, &high);
+	if (rc)
+		return rc;
+
+	return high * 100 + (low >> 6) * 25;
+}
+
 int mp2650_get_vbus_voltage(void)
 {
-    int vol_high = 0;
-    int vol_low = 0;
-    int vbus_vol = 0;
-	int rc = 0;
-
-    rc = mp2650_read_reg(REG1C1D_MP2650_ADDRESS, &vol_low);
-    if (rc) {
-        chg_err("Couldn't read REG1C1D_MP2650_ADDRESS rc = %d\n", rc);
-        return 0;
-    }
-
-    rc = mp2650_read_reg((REG1C1D_MP2650_ADDRESS + 1), &vol_high);
-    if (rc) {
-        chg_err("Couldn't read REG1C1D_MP2650_ADDRESS rc = %d\n", rc);
-        return 0;
-    }
-
-    vbus_vol = (vol_high * 100) + ((vol_low >> 6) * 25);
-    return vbus_vol;
+	return max(mp2650_read_vbus_voltage(), 0);
 }
 
 int mp2650_get_ibus_current(void)
 {
-    int cur_high = 0;
-    int cur_low = 0;
-    int ibus_curr = 0;
-	int rc = 0;
+	int low, high, rc;
 
-    rc = mp2650_read_reg(REG1E1F_MP2650_ADDRESS, &cur_low);
-    if (rc) {
-        chg_err("Couldn't read REG1E1F_MP2650_ADDRESS rc = %d\n", rc);
-        return 0;
-    }
+	rc = mp2650_read_adc_pair(REG1E1F_MP2650_ADDRESS, &low, &high);
+	if (rc)
+		return 0;
 
-    rc = mp2650_read_reg((REG1E1F_MP2650_ADDRESS + 1), &cur_high);
-    if (rc) {
-        chg_err("Couldn't read REG1E1F_MP2650_ADDRESS + 1 rc = %d\n", rc);
-        return 0;
-    }
-
-    ibus_curr = (cur_high * 25000) + ((cur_low >> 6) * 6250);
-    return ibus_curr;
+	return high * 25000 + (low >> 6) * 6250;
 }
 
 int mp2650_get_termchg_voltage(void)
@@ -1647,6 +1700,7 @@ int mp2650_input_current_limit_init(void)
     }
     rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
     rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
+    WRITE_ONCE(aicl_result, OPCHG_INPUT_CURRENT_LIMIT_USB_MA);
 	
     if (rc < 0) {
         chg_err("Couldn't mp2650_input_current_limit_init rc = %d\n", rc);
@@ -1666,6 +1720,7 @@ int mp2650_input_current_limit_without_aicl(int current_ma)
         return 0;
     }
     chip->pre_current_ma = current_ma;
+    WRITE_ONCE(aicl_result, current_ma);
 
     reg_val = current_ma / REG00_MP2650_1ST_CURRENT_LIMIT_STEP;
     chg_err(" reg_val current [%d]ma\n", current_ma);
@@ -1758,7 +1813,7 @@ int mp2650_hardware_init(void)
     mp2650_set_wdt_timer(REG09_MP2650_WTD_TIMER_40S);
 
     //mp2650_enable_hiz(chip);
-    mp2650_input_current_limit_without_aicl(500);
+    mp2650_input_current_limit_without_aicl(OPCHG_INPUT_CURRENT_LIMIT_USB_MA);
 
     return true;
 }
@@ -1815,6 +1870,7 @@ struct oplus_chg_operations  mp2650_chg_ops = {
     .charging_current_write_fast = mp2650_charging_current_write_fast,
     .set_aicl_point = mp2650_set_aicl_point,
     .input_current_write = mp2650_input_current_limit_write,
+	.pd_aicl_can_retry = mp2650_pd_aicl_can_retry,
     .input_current_ctrl_by_vooc_write = mp2650_input_current_limit_ctrl_by_vooc_write,
     .float_voltage_write = mp2650_float_voltage_write,
     .term_current_set = mp2650_set_termchg_current,
@@ -1853,6 +1909,7 @@ struct oplus_chg_operations  mp2650_chg_ops = {
     .get_chg_current_step = mp2650_get_chg_current_step,
     .get_charger_type = opchg_get_charger_type,
     .get_charger_volt = mp2650_get_vbus_voltage,
+    .get_charger_volt_checked = mp2650_read_vbus_voltage,
     .get_charger_current = mp2650_get_ibus_current,
     .check_chrdet_status = oplus_chg_is_usb_present,
     .get_instant_vbatt = qpnp_get_battery_voltage,
@@ -2262,6 +2319,16 @@ static int get_current_time(unsigned long *now_tm_sec)
     return rc;
 }
 
+static void mp2650_set_system_suspended(struct chip_mp2650 *chip, bool suspended)
+{
+	/* Finish any AICL probe before stopping register access. */
+	mutex_lock(&mp2650_aicl_lock);
+	mutex_lock(&mp2650_i2c_access);
+	atomic_set(&chip->charger_suspended, suspended);
+	mutex_unlock(&mp2650_i2c_access);
+	mutex_unlock(&mp2650_aicl_lock);
+}
+
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
 static int mp2650_pm_resume(struct device *dev)
 {
@@ -2273,7 +2340,7 @@ static int mp2650_pm_resume(struct device *dev)
     if(!chip) {
         return 0;
     }
-    atomic_set(&chip->charger_suspended, 0);
+    mp2650_set_system_suspended(chip, false);
     rc = get_current_time(&resume_tm_sec);
     if (rc || suspend_tm_sec == -1) {
         chg_err("RTC read failed\n");
@@ -2298,7 +2365,7 @@ static int mp2650_pm_suspend(struct device *dev)
     if(!chip) {
         return 0;
     }
-    atomic_set(&chip->charger_suspended, 1);
+    mp2650_set_system_suspended(chip, true);
     if (get_current_time(&suspend_tm_sec)) {
         chg_err("RTC read failed\n");
         suspend_tm_sec = -1;
@@ -2322,7 +2389,7 @@ static int mp2650_resume(struct i2c_client *client)
     if(!chip) {
         return 0;
     }
-    atomic_set(&chip->charger_suspended, 0);
+    mp2650_set_system_suspended(chip, false);
     rc = get_current_time(&resume_tm_sec);
     if (rc || suspend_tm_sec == -1) {
         chg_err("RTC read failed\n");
@@ -2346,7 +2413,7 @@ static int mp2650_suspend(struct i2c_client *client, pm_message_t mesg)
     if(!chip) {
         return 0;
     }
-    atomic_set(&chip->charger_suspended, 1);
+    mp2650_set_system_suspended(chip, true);
     if (get_current_time(&suspend_tm_sec)) {
         chg_err("RTC read failed\n");
         suspend_tm_sec = -1;

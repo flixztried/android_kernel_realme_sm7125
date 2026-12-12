@@ -333,7 +333,9 @@ static int oplus_i2c_dma_read(struct i2c_client *client, u16 addr, s32 len, u8 *
 	//chg_debug("vooc dma i2c read: 0x%x, %d bytes(s)\n", addr, len);
 	for (retry = 0; retry < 5; ++retry) {
 		ret = i2c_transfer(client->adapter, &msg[0], 2);
-		if (ret < 0) {
+		if (ret != 2) {
+			if (ret >= 0)
+				ret = -EIO;
 			continue;
 		}
 		memcpy(rxbuf, gpDMABuf_pa, len);
@@ -371,7 +373,9 @@ static int oplus_i2c_dma_write(struct i2c_client *client, u16 addr, s32 len, u8 
 	//chg_debug("vooc dma i2c write: 0x%x, %d bytes(s)\n", addr, len);
 	for (retry = 0; retry < 5; ++retry) {
 		ret = i2c_transfer(client->adapter, &msg, 1);
-		if (ret < 0) {
+		if (ret != 1) {
+			if (ret >= 0)
+				ret = -EIO;
 			continue;
 		}
 		mutex_unlock(&dma_wr_access_rk826);

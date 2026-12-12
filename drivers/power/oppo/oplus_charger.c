@@ -26,6 +26,15 @@
 #include <linux/fastchg.h>
 #endif
 
+static inline bool oplus_chg_usb_fast_charge_enabled(void)
+{
+#ifdef CONFIG_FORCE_FAST_CHARGE
+	return force_fast_charge > 0;
+#else
+	return false;
+#endif
+}
+
 #ifdef CONFIG_OPLUS_CHARGER_MTK
 
 //#include <mtk_boot_common.h>
@@ -66,8 +75,8 @@
 #include <linux/msm_bcl.h>
 #endif
 #include <linux/ktime.h>
-extern bool qcom_is_restricted_charging_enabled(void);
 #include <linux/kernel.h>
+#include "../supply/qcom/battery.h"
 #endif
 
 #include "oplus_charger.h"
@@ -187,10 +196,10 @@ enum power_supply_property oplus_batt_props[] = {
 	POWER_SUPPLY_PROP_CHARGE_TECHNOLOGY,
 	POWER_SUPPLY_PROP_FAST_CHARGE,
 	POWER_SUPPLY_PROP_MMI_CHARGING_ENABLE,	/*add for MMI_CHG_TEST*/
+	POWER_SUPPLY_PROP_CURRENT_MAX,
 #ifdef CONFIG_OPLUS_CHARGER_MTK
 	POWER_SUPPLY_PROP_STOP_CHARGING_ENABLE,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
-	POWER_SUPPLY_PROP_CURRENT_MAX,
 #endif
 #ifndef CONFIG_OPLUS_SDM670_CHARGER
 	POWER_SUPPLY_PROP_CHARGE_FULL,
@@ -251,11 +260,120 @@ static bool oplus_chg_is_vooc_connected(struct oplus_chg_chip *chip)
 		|| oplus_vooc_get_fast_chg_type() != FASTCHG_CHARGER_TYPE_UNKOWN;
 }
 
+static bool oplus_chg_is_vooc_state_active(void)
+{
+	return oplus_vooc_get_fastchg_started() == true
+		|| oplus_vooc_get_fastchg_to_normal() == true
+		|| oplus_vooc_get_fastchg_to_warm() == true
+		|| oplus_vooc_get_fastchg_dummy_started() == true
+		|| oplus_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE
+		|| oplus_vooc_get_btb_temp_over() == true;
+}
+
+static bool oplus_chg_compute_ac_online(struct oplus_chg_chip *chip)
+{
+	if (!chip)
+		return false;
+
+	if (chip->charger_exist) {
+		return chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP
+			|| suspend_charger
+			|| oplus_chg_is_vooc_state_active();
+	}
+
+	return oplus_chg_is_vooc_state_active() || chip->mmi_fastchg == 0;
+}
+
+static bool oplus_chg_is_source_active(struct oplus_chg_chip *chip, bool is_ac)
+{
+	bool ac_active;
+
+	if (!chip)
+		return false;
+
+	ac_active = oplus_chg_compute_ac_online(chip)
+		|| oplus_chg_is_vooc_connected(chip);
+	if (is_ac)
+		return ac_active;
+
+	return chip->charger_exist && !ac_active;
+}
+
+static bool oplus_chg_restricted_enabled(void)
+{
+#ifndef CONFIG_OPLUS_CHARGER_MTK
+	return qcom_is_restricted_charging_enabled();
+#else
+	return false;
+#endif
+}
+
+static int oplus_chg_restricted_current_ma(void)
+{
+#ifndef CONFIG_OPLUS_CHARGER_MTK
+	return qcom_get_restricted_charging_current_ma();
+#else
+	return 0;
+#endif
+}
+
+static int oplus_chg_usb_min_limit_ma(struct oplus_chg_chip *chip)
+{
+	return (chip->limits.input_current_usb_ma > 0)
+		? chip->limits.input_current_usb_ma
+		: OPCHG_INPUT_CURRENT_LIMIT_USB_MA;
+}
+
+static int oplus_chg_get_type_input_limit_ma(struct oplus_chg_chip *chip,
+		int charger_type, int pd_ma)
+{
+	int limit_ma;
+	int usb_min_ma = oplus_chg_usb_min_limit_ma(chip);
+	int dcp_ma = (chip->limits.input_current_charger_ma > 0)
+		? chip->limits.input_current_charger_ma
+		: OPCHG_INPUT_CURRENT_LIMIT_CHARGER_MA;
+	int pd_cap_ma = chip->limits.pd_input_current_charger_ma;
+
+	switch (charger_type) {
+	case POWER_SUPPLY_TYPE_UNKNOWN:
+		if (pd_ma < 0)
+			return -ENODATA;
+		return min(pd_ma, usb_min_ma);
+	case POWER_SUPPLY_TYPE_USB:
+		limit_ma = usb_min_ma;
+		if (oplus_chg_usb_fast_charge_enabled() &&
+		    limit_ma < OPLUS_CHG_900_CHARGING_CURRENT)
+			limit_ma = OPLUS_CHG_900_CHARGING_CURRENT;
+		break;
+	case POWER_SUPPLY_TYPE_USB_FLOAT:
+		limit_ma = usb_min_ma;
+		break;
+	case POWER_SUPPLY_TYPE_USB_CDP:
+		limit_ma = (chip->limits.input_current_cdp_ma > 0)
+			? chip->limits.input_current_cdp_ma
+			: OPCHG_INPUT_CURRENT_LIMIT_CDP_MA;
+		break;
+	case POWER_SUPPLY_TYPE_USB_DCP:
+		limit_ma = dcp_ma;
+		break;
+	default:
+		return -ENODATA;
+	}
+
+	if (pd_ma >= 0) {
+		int cap_ma = oplus_chg_restricted_enabled() ? dcp_ma : pd_cap_ma;
+
+		limit_ma = (cap_ma > 0) ? min(pd_ma, cap_ma) : pd_ma;
+	}
+
+	return limit_ma;
+}
+
 static int oplus_get_chg_current_max_ua(struct oplus_chg_chip *chip, bool is_ac)
 {
 	int curr_ma;
 
-	if (!chip || !chip->charger_exist)
+	if (!oplus_chg_is_source_active(chip, is_ac))
 		return 0;
 
 	curr_ma = chip->icharging;
@@ -265,20 +383,39 @@ static int oplus_get_chg_current_max_ua(struct oplus_chg_chip *chip, bool is_ac)
 			: oplus_gauge_get_batt_current();
 	}
 
-	/* In oplus gauge, negative current means charging; positive means discharging/idle */
-	return (curr_ma < 0) ? (-curr_ma * 1000) : 0;
+	/*
+	 * In oplus gauge, negative current means charging; positive means
+	 * discharging/idle. Keep a 1 uA floor while a source is active so
+	 * healthd computes nonzero power and preserves voltage_max instead
+	 * of leaving maxChargingVoltage at 0 (which Android displays as 5V)
+	 * during transient SuperDart handshake/retry dips.
+	 */
+	return (curr_ma < 0) ? (-curr_ma * 1000) : 1;
 }
 
-static int oplus_get_chg_voltage_max_uv(struct oplus_chg_chip *chip)
+static int oplus_get_chg_voltage_max_uv(struct oplus_chg_chip *chip, bool is_ac)
 {
 	int batt_v;
 	int mv;
 
-	if (!chip || !chip->charger_exist)
+	if (!chip)
 		return 0;
 
-	batt_v = chip->batt_volt * (chip->vbatt_num == 2 ? 2 : 1);
-	mv = batt_v > 0 ? batt_v : (chip->charger_volt > 0 ? chip->charger_volt : oplus_chg_get_charger_voltage());
+	/*
+	 * Keep reporting live pack voltage across transient plug-in and
+	 * SuperDart retry gaps so AOSP BatteryStatus does not replace 0
+	 * with its 5V default.
+	 */
+	(void)is_ac;
+	batt_v = (chip->batt_volt > 0)
+		? chip->batt_volt
+		: (oplus_vooc_get_fastchg_started()
+			? oplus_gauge_get_prev_batt_mvolts()
+			: oplus_gauge_get_batt_mvolts());
+	mv = batt_v * (chip->vbatt_num == 2 ? 2 : 1);
+	if (mv <= 0)
+		mv = (chip->charger_volt > 0)
+			? chip->charger_volt : oplus_chg_get_charger_voltage();
 
 	return (mv > 0) ? (mv * 1000) : 0;
 }
@@ -405,7 +542,7 @@ int oplus_usb_get_property(struct power_supply *psy,
 		val->intval = oplus_get_chg_current_max_ua(chip, false);
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
-		val->intval = oplus_get_chg_voltage_max_uv(chip);
+		val->intval = oplus_get_chg_voltage_max_uv(chip, false);
 		break;
 	default:
 		return -EINVAL;
@@ -422,32 +559,10 @@ int oplus_ac_get_property(struct power_supply *psy,
 	//struct oplus_chg_chip *chip = container_of(psy->desc, struct oplus_chg_chip, ac_psd);
 	struct oplus_chg_chip *chip = g_charger_chip;
 
-	if (chip->charger_exist) {
-		if ((chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP || suspend_charger)
-				|| (oplus_vooc_get_fastchg_started() == true)
-				|| (oplus_vooc_get_fastchg_to_normal() == true)
-				|| (oplus_vooc_get_fastchg_to_warm() == true)
-				|| (oplus_vooc_get_fastchg_dummy_started() == true)
-				|| (oplus_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE)
-				|| (oplus_vooc_get_btb_temp_over() == true)) {
-			chip->ac_online = true;
-		} else {
-			chip->ac_online = false;
-		}
-	} else {
-		if ((oplus_vooc_get_fastchg_started() == true)
-				|| (oplus_vooc_get_fastchg_to_normal() == true)
-				|| (oplus_vooc_get_fastchg_to_warm() == true)
-				|| (oplus_vooc_get_fastchg_dummy_started() == true)
-				|| (oplus_vooc_get_adapter_update_status() == ADAPTER_FW_NEED_UPDATE)
-				|| (oplus_vooc_get_btb_temp_over() == true)
-				|| chip->mmi_fastchg == 0) {
-			chip->ac_online = true;
-		} else {
-			chip->ac_online = false;
+	if (!chip)
+		return -EINVAL;
 
-		}
-	}
+	chip->ac_online = oplus_chg_compute_ac_online(chip);
 	switch (psp) {
 		case POWER_SUPPLY_PROP_ONLINE:
 			val->intval = chip->ac_online;
@@ -456,7 +571,7 @@ int oplus_ac_get_property(struct power_supply *psy,
 			val->intval = oplus_get_chg_current_max_ua(chip, true);
 			break;
 		case POWER_SUPPLY_PROP_VOLTAGE_MAX:
-			val->intval = oplus_get_chg_voltage_max_uv(chip);
+			val->intval = oplus_get_chg_voltage_max_uv(chip, true);
 			break;
 #ifdef CONFIG_OPLUS_FAST2NORMAL_CHG
 		case POWER_SUPPLY_PROP_FAST2NORMAL_CHG:
@@ -685,6 +800,26 @@ int oplus_battery_set_property(struct power_supply *psy,
 	return ret;
 }
 
+static int oplus_chg_get_batt_status(struct oplus_chg_chip *chip)
+{
+	if (oplus_chg_show_vooc_logo_ornot() == 1) {
+		if (chip->new_ui_warning_support
+			&& (chip->tbatt_status == BATTERY_STATUS__WARM_TEMP && chip->batt_full))
+			return chip->prop_status;
+		return POWER_SUPPLY_STATUS_CHARGING;
+	}
+	if (!chip->authenticate)
+		return POWER_SUPPLY_STATUS_NOT_CHARGING;
+	if (chip->batt_full)
+		return POWER_SUPPLY_STATUS_FULL;
+	if (chip->charger_exist || (chip->chg_ops && chip->chg_ops->check_chrdet_status && chip->chg_ops->check_chrdet_status())) {
+		if (oplus_short_c_batt_is_prohibit_chg(chip) || chip->stop_chg == 0)
+			return POWER_SUPPLY_STATUS_NOT_CHARGING;
+		return POWER_SUPPLY_STATUS_CHARGING;
+	}
+	return chip->prop_status;
+}
+
 int oplus_battery_get_property(struct power_supply *psy,
 		enum power_supply_property psp,
 		union power_supply_propval *val)
@@ -699,24 +834,7 @@ int oplus_battery_get_property(struct power_supply *psy,
 #endif
 	switch (psp) {
 		case POWER_SUPPLY_PROP_STATUS:
-			if (oplus_chg_show_vooc_logo_ornot() == 1) {
-				if(chip->new_ui_warning_support
-					&& (chip->tbatt_status == BATTERY_STATUS__WARM_TEMP && chip->batt_full))
-					val->intval = chip->prop_status;
-				else
-					val->intval = POWER_SUPPLY_STATUS_CHARGING;
-			} else if (!chip->authenticate) {
-				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
-			} else if (chip->batt_full) {
-				val->intval = POWER_SUPPLY_STATUS_FULL;
-			} else if (chip->charger_exist || (chip->chg_ops && chip->chg_ops->check_chrdet_status && chip->chg_ops->check_chrdet_status())) {
-				if (oplus_short_c_batt_is_prohibit_chg(chip) || chip->stop_chg == 0)
-					val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
-				else
-					val->intval = POWER_SUPPLY_STATUS_CHARGING;
-			} else {
-				val->intval = chip->prop_status;
-			}
+			val->intval = oplus_chg_get_batt_status(chip);
 			break;
 		case POWER_SUPPLY_PROP_HEALTH:
 			val->intval = oplus_chg_get_prop_batt_health(chip);
@@ -831,6 +949,11 @@ int oplus_battery_get_property(struct power_supply *psy,
 			break;
 		case POWER_SUPPLY_PROP_CURRENT_MAX:
 			val->intval = 2000;
+			break;
+#else
+		case POWER_SUPPLY_PROP_CURRENT_MAX:
+			val->intval = oplus_get_chg_current_max_ua(chip,
+					oplus_chg_is_source_active(chip, true));
 			break;
 #endif
 #ifndef CONFIG_OPLUS_SDM670_CHARGER
@@ -3712,45 +3835,69 @@ static void oplus_chg_set_charging_current(struct oplus_chg_chip *chip)
 		charger_xlog_printk(CHG_LOG_CRTI,
 				"[BATTERY]LED ON, charging current: %d\n", charging_current);
 	}
+	if (oplus_chg_restricted_enabled()) {
+		int restrict_ma = oplus_chg_restricted_current_ma();
+
+		if (restrict_ma > 0 && charging_current > restrict_ma) {
+			charging_current = restrict_ma;
+			charger_xlog_printk(CHG_LOG_CRTI,
+				"restricted charging, set charging current = %d\n",
+				charging_current);
+		}
+	}
 	if (charging_current == 0) {
 		return;
 	}
 	chip->chg_ops->charging_current_write_fast(charging_current);
 }
 
-void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
+/* Zero is a valid vote while the PD policy engine suspends input. */
+int oplus_chg_get_pd_icl_ma(void)
+{
+	struct oplus_chg_chip *chip = g_charger_chip;
+	union power_supply_propval pval;
+	int pd_ma;
+	int usb_min_ma;
+
+	if (!chip || !chip->chg_ops->oplus_chg_get_pd_type ||
+	    !chip->chg_ops->oplus_chg_get_pd_type() || chip->pd_svooc)
+		return -ENODATA;
+
+	if (!chip->usb_psy || power_supply_get_property(chip->usb_psy,
+			POWER_SUPPLY_PROP_PD_CURRENT_MAX, &pval) ||
+	    pval.intval < 0)
+		return -ENODATA;
+
+	pd_ma = pval.intval / 1000;
+	usb_min_ma = oplus_chg_usb_min_limit_ma(chip);
+	/* Enforce USB baseline floor whenever PD offers a positive current. */
+	if (pd_ma > 0 && pd_ma < usb_min_ma)
+		return usb_min_ma;
+
+	return pd_ma;
+}
+
+static int oplus_chg_apply_input_current_limit(struct oplus_chg_chip *chip,
+		int pd_ma)
 {
 	int current_limit = 0;
+	int charger_type = chip->charger_type;
+	int rc;
+
 #ifndef WPC_NEW_INTERFACE
 		if (chip->wireless_support && oplus_wireless_charge_start() == true) {
 				chg_err(" test do not set ichging , wireless charge start \n");
-				return;
+			return -EBUSY;
 		}
 #else
         if (oplus_wpc_get_status() != 0){
                 chg_err(" test do not set ichging , wireless charge start \n");
-                return;
+                return -EBUSY;
         }
 #endif
-	switch (chip->charger_type) {
-		case POWER_SUPPLY_TYPE_UNKNOWN:
-			return;
-		case POWER_SUPPLY_TYPE_USB:
-			current_limit = chip->limits.input_current_usb_ma;
-#ifdef CONFIG_FORCE_FAST_CHARGE
-			if (force_fast_charge > 0 && current_limit < 900)
-				current_limit = 900;
-#endif
-			break;
-		case POWER_SUPPLY_TYPE_USB_DCP:
-			current_limit = chip->limits.input_current_charger_ma;
-			break;
-		case POWER_SUPPLY_TYPE_USB_CDP:
-			current_limit = chip->limits.input_current_cdp_ma;
-			break;
-		default:
-			return;
-	}
+	current_limit = oplus_chg_get_type_input_limit_ma(chip, charger_type, pd_ma);
+	if (current_limit < 0)
+		return current_limit;
 
 	if ((chip->chg_ctrl_by_lcd) && (chip->led_on)  && !chip->cool_down) {
 		if (!chip->dual_charger_support || (chip->dual_charger_support && chip->charger_volt > CHG_VOLT_7500MV)) {
@@ -3762,10 +3909,13 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 				if (current_limit > chip->limits.input_current_led_ma_warm){
 					current_limit = chip->limits.input_current_led_ma_warm;
 				}
-			} else {
+			} else if (oplus_chg_restricted_enabled() ||
+				   !(chip->pd_chging || pd_ma >= 0)) {
 				if (current_limit > chip->limits.input_current_led_ma_normal){
 					current_limit = chip->limits.input_current_led_ma_normal;
 				}
+			} else if (current_limit > OPCHG_INPUT_CURRENT_LIMIT_PD_LED_MA) {
+				current_limit = OPCHG_INPUT_CURRENT_LIMIT_PD_LED_MA;
 			}
 			charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]LED STATUS CHANGED, IS ON\n");
 		}
@@ -3813,14 +3963,15 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 				chip->calling_on,
 				current_limit,
 				chip->vooc_temp_status);
-		if ( chip->chg_ops->input_current_ctrl_by_vooc_write) {
-			chip->chg_ops->input_current_ctrl_by_vooc_write(current_limit);
-			return;
-		}
+		if (pd_ma < 0 && chip->chg_ops->input_current_ctrl_by_vooc_write)
+			return chip->chg_ops->input_current_ctrl_by_vooc_write(current_limit);
 	}
 	if (chip->chg_ctrl_by_cool_down && (current_limit > chip->limits.input_current_cool_down_ma)) {
 		current_limit = chip->limits.input_current_cool_down_ma;
 	}
+	if (pd_ma >= 0)
+		current_limit = min(current_limit, pd_ma);
+
 	charger_xlog_printk(CHG_LOG_CRTI,
 		" led_on = %d, \
 		current_limit = %d, \
@@ -3828,7 +3979,20 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 		chip->led_on,
 		current_limit,
 		chip->led_temp_status);
-	chip->chg_ops->input_current_write(current_limit);
+	rc = chip->chg_ops->input_current_write(current_limit);
+	if (!rc) {
+		chip->applied_pd_icl_ma = pd_ma;
+		chip->applied_pd_charger_type = charger_type;
+	} else {
+		chip->applied_pd_charger_type = -1;
+	}
+
+	return rc;
+}
+
+void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
+{
+	oplus_chg_apply_input_current_limit(chip, oplus_chg_get_pd_icl_ma());
 }
 
 static int oplus_chg_get_float_voltage(struct oplus_chg_chip *chip)
@@ -5099,8 +5263,11 @@ static void oplus_chg_battery_authenticate_check(struct oplus_chg_chip *chip)
 	}
 }
 
+#define PD_AICL_RETRY_DELAY	(60 * HZ)
+
 void oplus_chg_variables_reset(struct oplus_chg_chip *chip, bool in)
 {
+	chip->pd_aicl_retry_at = in ? jiffies + PD_AICL_RETRY_DELAY : 0;
 	if (in) {
 		chip->charger_exist = true;
 		chip->chging_on = true;
@@ -5127,6 +5294,7 @@ void oplus_chg_variables_reset(struct oplus_chg_chip *chip, bool in)
 		suspend_charger = false;
 	}
 	chip->limits.vbatt_pdqc_to_9v_thr = oplus_get_vbatt_pdqc_to_9v_thr();
+	WRITE_ONCE(chip->early_full_vbus_since, 0);
 	chip->sw_full_count = 0;
 	chip->sw_full = false;
 	/*chip->charger_volt = 5000;*/
@@ -5194,6 +5362,7 @@ void oplus_chg_variables_reset(struct oplus_chg_chip *chip, bool in)
 		= chip->limits.led_warm_bat_decidegc;
 	chip->limits.led_high_bat_decidegc_antishake
 		= chip->limits.led_high_bat_decidegc;
+	chip->led_on_change = false;
 	chip->led_temp_change = false;
 	chip->limits.vooc_warm_bat_decidegc_antishake
 		= chip->limits.vooc_warm_bat_decidegc;
@@ -5394,6 +5563,7 @@ static void oplus_chg_variables_init(struct oplus_chg_chip *chip)
 		= chip->limits.led_warm_bat_decidegc;
 	chip->limits.led_high_bat_decidegc_antishake
 		= chip->limits.led_high_bat_decidegc;
+	chip->led_on_change = false;
 	chip->led_temp_change = false;
 	chip->limits.vooc_warm_bat_decidegc_antishake
 		= chip->limits.vooc_warm_bat_decidegc;
@@ -5443,6 +5613,7 @@ static void oplus_chg_variables_init(struct oplus_chg_chip *chip)
 	chip->pd_chging = false;
 	chip->pd_svooc = false;
 	chip->pd_wait_svid = true;
+	chip->applied_pd_icl_ma = -ENODATA;
 	chip->svooc_detach_time = 0;
 	chip->svooc_detect_time = 0;
 	chip->icon_debounce = false;
@@ -5569,13 +5740,42 @@ void oplus_charger_detect_check(struct oplus_chg_chip *chip)
 				if (oplus_vooc_get_reset_adapter_st()) {
 					oplus_chg_unsuspend_charger();
 				}
-			} else if (oplus_wireless_charge_start() == false) {
-				charger_xlog_printk(CHG_LOG_CRTI, "oplus_wireless_charge_start == false\n");
+			} else if (!chip->wireless_support || oplus_wireless_charge_start() == false) {
+				if (chip->wireless_support)
+					charger_xlog_printk(CHG_LOG_CRTI, "oplus_wireless_charge_start == false\n");
 				charger_resumed = chip->chg_ops->check_charger_resume();
 				oplus_chg_turn_on_charging(chip);
 			}
 			/*chg_err("Charger in, charger_type=%d\n", chip->charger_type);*/
 		} else {
+			bool pd_active = chip->chg_ops->oplus_chg_get_pd_type &&
+				chip->chg_ops->oplus_chg_get_pd_type();
+
+			/* Re-evaluate provisional FLOAT results or late PD handshakes. */
+			if (chip->charger_type == POWER_SUPPLY_TYPE_USB_FLOAT ||
+			    (pd_active &&
+			     chip->charger_type != POWER_SUPPLY_TYPE_USB_DCP &&
+			     chip->charger_type != POWER_SUPPLY_TYPE_USB)) {
+				int new_type = chip->chg_ops->get_charger_type();
+
+				if (new_type != POWER_SUPPLY_TYPE_UNKNOWN &&
+				    new_type != chip->charger_type) {
+					chip->charger_type = new_type;
+					if (chip->chg_ops->get_real_charger_type)
+						chip->real_charger_type = chip->chg_ops->get_real_charger_type();
+					charger_xlog_printk(CHG_LOG_CRTI,
+						"Charger type updated to %d\n",
+						chip->charger_type);
+					if (oplus_vooc_get_fastchg_to_normal() == false
+							&& oplus_vooc_get_fastchg_to_warm() == false
+							&& oplus_vooc_get_fastchg_started() == false
+							&& (!chip->wireless_support
+								|| oplus_wireless_charge_start() == false)) {
+						charger_resumed = chip->chg_ops->check_charger_resume();
+						oplus_chg_turn_on_charging(chip);
+					}
+				}
+			}
 			if (oplus_vooc_get_fastchg_to_normal() == true
 					|| oplus_vooc_get_fastchg_to_warm() == true) {
 				/*do nothing*/
@@ -5769,7 +5969,7 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 		chip->temperature = oplus_chg_match_temp_for_chging();
 		chip->soc = oplus_gauge_get_batt_soc();
 		chip->batt_fcc = oplus_gauge_get_batt_fcc() * chip->vbatt_num;
-		chip->batt_cc = oplus_gauge_get_batt_cc() * chip->vbatt_num;
+		chip->batt_cc = oplus_gauge_get_batt_cc();
 		chip->batt_soh = oplus_gauge_get_batt_soh();
 		chip->batt_rm = oplus_gauge_get_remaining_capacity() * chip->vbatt_num;
 		printk(KERN_ERR "[%s] will call oplus_gauge_protect_check\n", __func__);
@@ -5867,6 +6067,9 @@ static void oplus_chg_set_aicl_point(struct oplus_chg_chip *chip)
 }
 
 #define AICL_DELAY_15MIN	180
+#define AICL_DELAY_LOW_15S	3
+#define AICL_DELAY_LOW_60S	12
+#define AICL_DELAY_LOW_180S	36
 static void oplus_chg_check_aicl_input_limit(struct oplus_chg_chip *chip)
 {
 	static int aicl_delay_count = 0;
@@ -5891,16 +6094,68 @@ static void oplus_chg_check_aicl_input_limit(struct oplus_chg_chip *chip)
 		aicl_delay_count++;
 	}
 #else
+	static int low_aicl_retries = 0;
+	static int pd_aicl_retries = 0;
+	int settled_ma = 0;
+	int retry_ticks = AICL_DELAY_15MIN;
+
+	if (!chip->charger_exist) {
+		aicl_delay_count = 0;
+		low_aicl_retries = 0;
+		pd_aicl_retries = 0;
+		return;
+	}
+
+	if (chip->chg_ops && chip->chg_ops->get_dyna_aicl_result)
+		settled_ma = chip->chg_ops->get_dyna_aicl_result();
+	if (settled_ma >= OPLUS_CHG_1200_CHARGING_CURRENT)
+		low_aicl_retries = 0;
+
 	if (chip->charging_state == CHARGING_STATUS_FAIL || chip->batt_full == true
 			|| ((chip->tbatt_status != BATTERY_STATUS__NORMAL)
 			&& (chip->tbatt_status != BATTERY_STATUS__LITTLE_COOL_TEMP))
-			|| ((chip->ui_soc > 85) && (chip->pmic_spmi.aicl_suspend == false))
+			|| ((chip->ui_soc > 85) && (chip->pmic_spmi.aicl_suspend == false)
+			    && !(chip->ui_soc <= 95 &&
+				 ((settled_ma > 0 &&
+				   settled_ma < OPLUS_CHG_900_CHARGING_CURRENT) ||
+				  chip->pd_aicl_retry_at)))
 			|| oplus_vooc_get_fastchg_started() == true) {
 		aicl_delay_count = 0;
 		return;
 	}
-	if (aicl_delay_count > AICL_DELAY_15MIN) {
+
+	if (settled_ma > 0 &&
+	    settled_ma < OPLUS_CHG_900_CHARGING_CURRENT &&
+	    low_aicl_retries < 4 &&
+	    (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP ||
+	     chip->charger_type == POWER_SUPPLY_TYPE_USB_CDP ||
+	     oplus_chg_get_pd_icl_ma() > 0 ||
+	     (chip->charger_type == POWER_SUPPLY_TYPE_USB &&
+	      oplus_chg_usb_fast_charge_enabled())))
+		retry_ticks = (low_aicl_retries == 0) ? AICL_DELAY_LOW_15S :
+			      ((low_aicl_retries < 2) ? AICL_DELAY_LOW_60S :
+			       AICL_DELAY_LOW_180S);
+
+	/* Retry a sag-limited PD ramp once the input has recovered. */
+	if (chip->pd_aicl_retry_at &&
+	    time_after_eq(jiffies, chip->pd_aicl_retry_at) &&
+	    chip->chg_ops->pd_aicl_can_retry && chip->charger_volt < 5800 &&
+	    !chip->pmic_spmi.aicl_suspend &&
+	    !chip->stop_voter && chip->authenticate && chip->mmi_chg &&
+	    !chip->pd_svooc && !oplus_vooc_is_early_full_fallback() &&
+	    oplus_vooc_get_allow_reading() && oplus_chg_get_pd_icl_ma() > 0 &&
+	    chip->chg_ops->pd_aicl_can_retry()) {
+		pd_aicl_retries++;
+		chip->pd_aicl_retry_at = (pd_aicl_retries < 3)
+			? jiffies + msecs_to_jiffies(120000) : 0;
 		aicl_delay_count = 0;
+		charger_xlog_printk(CHG_LOG_CRTI,
+			"Rechecking PD input current after voltage recovery\n");
+		oplus_chg_set_input_current_limit(chip);
+	} else if (aicl_delay_count >= retry_ticks) {
+		aicl_delay_count = 0;
+		if (retry_ticks < AICL_DELAY_15MIN)
+			low_aicl_retries++;
 		if (oplus_vooc_get_allow_reading() == true) {
 			oplus_chg_set_input_current_limit(chip);
 		}
@@ -6384,7 +6639,7 @@ static void oplus_chg_update_ui_soc(struct oplus_chg_chip *chip)
 		soc_up_limit = SOC_SYNC_UP_RATE_10S;
 	}
 #ifndef WPC_NEW_INTERFACE
-	if ((chip->charger_exist || oplus_wireless_charge_start())
+	if ((chip->charger_exist || (chip->wireless_support && oplus_wireless_charge_start()))
 			&& chip->batt_exist && chip->batt_full && chip->mmi_chg && (chip->stop_chg == 1 || chip->charger_type == 5)) {
 #else
 	if ((chip->charger_exist || oplus_wpc_get_status())
@@ -6418,7 +6673,7 @@ static void oplus_chg_update_ui_soc(struct oplus_chg_chip *chip)
 
 		}
 #ifndef WPC_NEW_INTERFACE
-	} else if ((chip->charger_exist || oplus_wireless_charge_start()) && chip->batt_exist && (CHARGING_STATUS_FAIL != chip->charging_state)
+	} else if ((chip->charger_exist || (chip->wireless_support && oplus_wireless_charge_start())) && chip->batt_exist && (CHARGING_STATUS_FAIL != chip->charging_state)
 				&& chip->mmi_chg && (chip->stop_chg == 1 || chip->charger_type == 5)) {
 #else
 	} else if ((chip->charger_exist || oplus_wpc_get_status()) && chip->batt_exist && (CHARGING_STATUS_FAIL != chip->charging_state)
@@ -6545,18 +6800,75 @@ static void fg_update(struct oplus_chg_chip *chip)
 
 static void battery_update(struct oplus_chg_chip *chip)
 {
+	static struct {
+		bool initialized;
+		unsigned long last_notify;
+		int status;
+		int health;
+		int ui_soc;
+		int temp;
+		int batt_volt;
+		int notify_code;
+		int vooc_logo;
+		int charger_type;
+		bool batt_exist;
+		bool charger_exist;
+		bool batt_full;
+	} prev;
+	int status, health, vooc_logo;
+	bool active, notify;
+
 	oplus_chg_update_ui_soc(chip);
 	if (chip->fg_bcl_poll) {
 		fg_update(chip);
 	}
+	status = oplus_chg_get_batt_status(chip);
+	health = oplus_chg_get_prop_batt_health(chip);
+	vooc_logo = oplus_chg_show_vooc_logo_ornot();
+	active = chip->charger_exist || chip->ac_online
+#ifdef CONFIG_OPLUS_CHARGER_MTK
+		|| chip->usb_online
+#endif
+		|| chip->charger_type != POWER_SUPPLY_TYPE_UNKNOWN
+		|| chip->otg_online || chip->led_on || oplus_chg_is_vooc_connected(chip);
+	notify = !prev.initialized || active
+		|| time_after_eq(jiffies, prev.last_notify + 60 * HZ)
+		|| status != prev.status || health != prev.health
+		|| chip->ui_soc != prev.ui_soc
+		|| chip->batt_exist != prev.batt_exist
+		|| chip->charger_exist != prev.charger_exist
+		|| chip->charger_type != prev.charger_type
+		|| chip->batt_full != prev.batt_full
+		|| chip->notify_code != prev.notify_code
+		|| vooc_logo != prev.vooc_logo
+		|| abs(chip->temperature - prev.temp) >= 5
+		|| abs(chip->batt_volt - prev.batt_volt) >= 50;
+
+	if (notify) {
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
-	power_supply_changed(chip->batt_psy);
+		power_supply_changed(chip->batt_psy);
+#else
+		power_supply_changed(&chip->batt_psy);
+#endif
+		prev.initialized = true;
+		prev.last_notify = jiffies;
+		prev.status = status;
+		prev.health = health;
+		prev.ui_soc = chip->ui_soc;
+		prev.temp = chip->temperature;
+		prev.batt_volt = chip->batt_volt;
+		prev.notify_code = chip->notify_code;
+		prev.vooc_logo = vooc_logo;
+		prev.charger_type = chip->charger_type;
+		prev.batt_exist = chip->batt_exist;
+		prev.charger_exist = chip->charger_exist;
+		prev.batt_full = chip->batt_full;
+	}
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0))
 	if (chip->charger_exist && chip->ac_psy
 			&& time_before(jiffies, INITIAL_JIFFIES + 90 * HZ)) {
 		power_supply_changed(chip->ac_psy);
 	}
-#else
-	power_supply_changed(&chip->batt_psy);
 #endif
 }
 
@@ -6649,6 +6961,21 @@ static void oplus_chg_qc_config(struct oplus_chg_chip *chip);
 static void oplus_chg_fast_switch_check(struct oplus_chg_chip *chip)
 {
 	static bool mcu_update = false;
+
+	if (oplus_chg_restricted_enabled()) {
+		if (oplus_vooc_is_fastchg_active())
+			oplus_vooc_turn_off_fastchg();
+		reset_mcu_delay = 0;
+		return;
+	}
+
+	/* Stay in normal mode through VBUS dips after the last SuperDart retry. */
+	if (oplus_vooc_is_early_full_fallback()) {
+		reset_mcu_delay = 0;
+		mcu_update = false;
+		return;
+	}
+
 	if (oplus_short_c_batt_is_prohibit_chg(chip)) {
 		charger_xlog_printk(CHG_LOG_CRTI, " short_c_battery, return\n");
 		return;
@@ -6686,10 +7013,6 @@ static void oplus_chg_fast_switch_check(struct oplus_chg_chip *chip)
 	}
 	if (oplus_gauge_afi_update_done() == false) {
 		chg_err("gauge afi_update_done ing...\n");
-		return;
-	}
-	if (qcom_is_restricted_charging_enabled()) {
-		reset_mcu_delay = 0;
 		return;
 	}
 	if (chip->pd_chging && !chip->pd_svooc) {
@@ -7104,11 +7427,15 @@ static bool oplus_chg_check_vbatt_is_full_by_sw(struct oplus_chg_chip *chip)
 
 #define FULL_DELAY_COUNTS		4
 #define DOD0_COUNTS		(8 * 60 / 5)
+#define VOOC_FALLBACK_VBUS_MIN_MV	4500
+#define VOOC_FALLBACK_VBUS_MAX_MV	5500
 
 static void oplus_chg_check_status_full(struct oplus_chg_chip *chip)
 {
 	int is_batt_full = 0;
 	static int fastchg_present_wait_count = 0;
+	unsigned long vbus_since;
+	bool resume_early = false;
 
 	if (chip->chg_ctrl_by_vooc) {
 		if (oplus_vooc_get_fastchg_ing() == true
@@ -7122,12 +7449,35 @@ static void oplus_chg_check_status_full(struct oplus_chg_chip *chip)
 	if (oplus_vooc_get_allow_reading() == false) {
 		is_batt_full = 0;
 		fastchg_present_wait_count = 0;
+		WRITE_ONCE(chip->early_full_vbus_since, 0);
 	} else {
 		if (((oplus_vooc_get_fastchg_to_normal()== true)
 				|| (oplus_vooc_get_fastchg_to_warm() == true))
 				&& (fastchg_present_wait_count <= FULL_DELAY_COUNTS)) {
 			is_batt_full = 0;
 			fastchg_present_wait_count++;
+			/* Resume earlier once the adapter has returned to 5 V DCP. */
+			if (fastchg_present_wait_count < FULL_DELAY_COUNTS
+					&& oplus_vooc_is_early_full_fallback()
+					&& !oplus_vooc_get_fastchg_started()
+					&& !oplus_vooc_get_fastchg_to_warm()
+					&& chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP
+					&& chip->charger_volt >= VOOC_FALLBACK_VBUS_MIN_MV
+					&& chip->charger_volt <= VOOC_FALLBACK_VBUS_MAX_MV
+					&& chip->stop_voter == CHG_STOP_VOTER_NONE
+					&& chip->ui_soc <= 85
+					&& chip->authenticate && chip->mmi_chg
+					&& chip->chg_ops->check_chrdet_status()) {
+				vbus_since = READ_ONCE(chip->early_full_vbus_since);
+				if (!vbus_since) {
+					WRITE_ONCE(chip->early_full_vbus_since, jiffies);
+				} else if (time_after_eq(jiffies, vbus_since + HZ)) {
+					fastchg_present_wait_count = FULL_DELAY_COUNTS;
+					resume_early = true;
+				}
+			} else {
+				WRITE_ONCE(chip->early_full_vbus_since, 0);
+			}
 			if (fastchg_present_wait_count == FULL_DELAY_COUNTS
 					&& chip->chg_ops->get_charging_enable() == false
 #ifdef OPLUS_CUSTOM_OP_DEF
@@ -7144,12 +7494,19 @@ static void oplus_chg_check_status_full(struct oplus_chg_chip *chip)
 						oplus_chg_turn_on_ffc1(chip);
 					}
 				} else {
+					if (resume_early)
+						charger_xlog_printk(CHG_LOG_CRTI,
+							"early VOOC full: resuming normal DCP at %d mV\n",
+							chip->charger_volt);
 					oplus_chg_turn_on_charging(chip);
+					oplus_chg_set_charging_current(chip);
+					oplus_chg_set_input_current_limit(chip);
 				}
 			}
 		} else {
 			is_batt_full = chip->chg_ops->read_full();
 			fastchg_present_wait_count = 0;
+			WRITE_ONCE(chip->early_full_vbus_since, 0);
 		}
 	}
 	if (oplus_chg_check_ffc_status(chip) == false) {
@@ -7459,7 +7816,7 @@ static void oplus_chg_ibatt_check_and_set(struct oplus_chg_chip *chip)
 		recharge_volt = chip->limits.temp_normal_vfloat_mv- chip->limits.recharge_mv;
 		current_init = chip->limits.temp_normal_fastchg_current_ma;
 		if (chip->vooc_project) {
-			current_limit = 2000;
+			current_limit = OPCHG_FAST_CHG_MAX_MA;
 		} else {
 			current_limit = chip->batt_capacity_mah * 65 / 100;
 		}
@@ -7479,6 +7836,14 @@ static void oplus_chg_ibatt_check_and_set(struct oplus_chg_chip *chip)
 		current_init = chip->limits.temp_little_cool_fastchg_current_ma;
 		current_limit = chip->batt_capacity_mah * 45 / 100;
 		threshold = 70;
+	}
+	if (oplus_chg_restricted_enabled()) {
+		int restrict_ma = oplus_chg_restricted_current_ma();
+
+		if (restrict_ma > 0) {
+			current_init = min(current_init, restrict_ma);
+			current_limit = min(current_limit, restrict_ma);
+		}
 	}
 	if (chip->batt_volt > recharge_volt || chip->led_on) {
 		ibatt_count = 0;
@@ -7520,8 +7885,11 @@ static void oplus_chg_ibatt_check_and_set(struct oplus_chg_chip *chip)
 		}
 	}
 	if (set_current_flag == true) {
-		if (current_adapt > (current_limit + 100)) {
-			current_adapt = current_limit + 100;
+		int max_adapt = oplus_chg_restricted_enabled()
+			? current_limit : (current_limit + 100);
+
+		if (current_adapt > max_adapt) {
+			current_adapt = max_adapt;
 		} else if (current_adapt < 103) {/*(512*20%)*/
 			current_adapt = 103;
 		}
@@ -7534,16 +7902,54 @@ static void oplus_chg_ibatt_check_and_set(struct oplus_chg_chip *chip)
 	}
 }
 
+static void oplus_chg_restore_default_fastchg_limits(struct oplus_chg_chip *chip)
+{
+	chip->limits.temp_normal_fastchg_current_ma
+		= chip->limits.default_temp_normal_fastchg_current_ma;
+	chip->limits.temp_little_cool_fastchg_current_ma
+		= chip->limits.default_temp_little_cool_fastchg_current_ma;
+	chip->limits.temp_little_cool_fastchg_current_ma_high
+		= chip->limits.default_temp_little_cool_fastchg_current_ma_high;
+	chip->limits.temp_little_cool_fastchg_current_ma_low
+		= chip->limits.default_temp_little_cool_fastchg_current_ma_low;
+	chip->limits.temp_little_cold_fastchg_current_ma_high
+		= chip->limits.default_temp_little_cold_fastchg_current_ma_high;
+	chip->limits.temp_little_cold_fastchg_current_ma_low
+		= chip->limits.default_temp_little_cold_fastchg_current_ma_low;
+	chip->limits.temp_cool_fastchg_current_ma_high
+		= chip->limits.default_temp_cool_fastchg_current_ma_high;
+	chip->limits.temp_cool_fastchg_current_ma_low
+		= chip->limits.default_temp_cool_fastchg_current_ma_low;
+	chip->limits.temp_warm_fastchg_current_ma
+		= chip->limits.default_temp_warm_fastchg_current_ma;
+	chip->limits.input_current_charger_ma
+		= chip->limits.default_input_current_charger_ma;
+}
+
+static void oplus_chg_notify_charger_psys(struct oplus_chg_chip *chip)
+{
+	if (chip->ac_psy)
+		power_supply_changed(chip->ac_psy);
+	if (chip->usb_psy)
+		power_supply_changed(chip->usb_psy);
+	if (chip->batt_psy)
+		power_supply_changed(chip->batt_psy);
+}
+
 static void oplus_chg_pd_config(struct oplus_chg_chip *chip)
 {
 	int ret = 0;
 
-	if (chip->charger_type != POWER_SUPPLY_TYPE_USB_DCP) {
-		chip->pd_chging = false;
-		return;
-	}
 	if (!chip->chg_ops->oplus_chg_pd_setup
 			|| !chip->chg_ops->oplus_chg_get_pd_type) {
+		return;
+	}
+	/* Allow PD on any wired source; USB_CDP/USB_FLOAT may still re-classify. */
+	if (chip->charger_type != POWER_SUPPLY_TYPE_USB_DCP
+			&& chip->charger_type != POWER_SUPPLY_TYPE_USB
+			&& chip->charger_type != POWER_SUPPLY_TYPE_USB_CDP
+			&& chip->charger_type != POWER_SUPPLY_TYPE_USB_FLOAT) {
+		chip->pd_chging = false;
 		return;
 	}
 
@@ -7561,6 +7967,26 @@ static void oplus_chg_pd_config(struct oplus_chg_chip *chip)
 		return;
 	}
 
+	if (!chip->chg_ops->oplus_chg_get_pd_type()) {
+		chip->pd_chging = false;
+		return;
+	}
+
+	if (oplus_chg_restricted_enabled()) {
+		bool was_pd = chip->pd_chging;
+
+		if (was_pd || chip->charger_volt > CHG_VOLT_7500MV) {
+			chip->pd_chging = false;
+			oplus_chg_restore_default_fastchg_limits(chip);
+			if (chip->charger_volt > CHG_VOLT_7500MV)
+				chip->chg_ops->oplus_chg_pd_setup();
+			oplus_chg_set_charging_current(chip);
+			oplus_chg_set_input_current_limit(chip);
+			oplus_chg_enable_burst_mode(true);
+			oplus_chg_notify_charger_psys(chip);
+		}
+		return;
+	}
 
 	if (chip->dual_charger_support || is_vooc_support_single_batt_svooc() == true) {
 		if (chip->charger_volt > CHG_VOLT_7500MV) {
@@ -7570,8 +7996,7 @@ static void oplus_chg_pd_config(struct oplus_chg_chip *chip)
 		}
 	}
 
-	if (chip->pd_chging == false && chip->chg_ops->oplus_chg_get_pd_type() == true
-			&& oplus_chg_show_vooc_logo_ornot() == false) {
+	if (!chip->pd_chging && !oplus_chg_show_vooc_logo_ornot()) {
 		ret = chip->chg_ops->oplus_chg_pd_setup();
 		if (ret >= 0) {
 			chip->pd_chging = true;
@@ -7589,15 +8014,10 @@ static void oplus_chg_pd_config(struct oplus_chg_chip *chip)
 				= chip->limits.pd_temp_cool_fastchg_current_ma_low;
 			chip->limits.temp_warm_fastchg_current_ma
 				= chip->limits.pd_temp_warm_fastchg_current_ma;
-			chip->limits.input_current_charger_ma
-				= chip->limits.pd_input_current_charger_ma;
 			oplus_chg_set_charging_current(chip);
 			oplus_chg_set_input_current_limit(chip);
 			oplus_chg_enable_burst_mode(true);
-			if (chip->ac_psy)
-				power_supply_changed(chip->ac_psy);
-			if (chip->batt_psy)
-				power_supply_changed(chip->batt_psy);
+			oplus_chg_notify_charger_psys(chip);
 		}
 	}
 }
@@ -7629,26 +8049,7 @@ static void oplus_chg_pdqc_to_normal(struct oplus_chg_chip *chip)
 			ret = chip->chg_ops->oplus_chg_pd_setup();
 			if (ret >= 0) {
 				pdqc_9v = false;
-				chip->limits.temp_normal_fastchg_current_ma
-					= chip->limits.default_temp_normal_fastchg_current_ma;
-				chip->limits.temp_little_cool_fastchg_current_ma
-					= chip->limits.default_temp_little_cool_fastchg_current_ma;
-				chip->limits.temp_little_cool_fastchg_current_ma_high
-					= chip->limits.default_temp_little_cool_fastchg_current_ma_high;
-				chip->limits.temp_little_cool_fastchg_current_ma_low
-					= chip->limits.default_temp_little_cool_fastchg_current_ma_low;
-				chip->limits.temp_little_cold_fastchg_current_ma_high
-					= chip->limits.default_temp_little_cold_fastchg_current_ma_high;
-				chip->limits.temp_little_cold_fastchg_current_ma_low
-					= chip->limits.default_temp_little_cold_fastchg_current_ma_low;
-				chip->limits.temp_cool_fastchg_current_ma_high
-					= chip->limits.default_temp_cool_fastchg_current_ma_high;
-				chip->limits.temp_cool_fastchg_current_ma_low
-					= chip->limits.default_temp_cool_fastchg_current_ma_low;
-				chip->limits.temp_warm_fastchg_current_ma
-					= chip->limits.default_temp_warm_fastchg_current_ma;
-				chip->limits.input_current_charger_ma
-					= chip->limits.default_input_current_charger_ma;
+				oplus_chg_restore_default_fastchg_limits(chip);
 				oplus_chg_set_charging_current(chip);
 				oplus_chg_set_input_current_limit(chip);
 			}
@@ -7658,26 +8059,7 @@ static void oplus_chg_pdqc_to_normal(struct oplus_chg_chip *chip)
 			ret = chip->chg_ops->set_qc_config();
 			if (ret >= 0) {
 				pdqc_9v = false;
-				chip->limits.temp_normal_fastchg_current_ma
-					= chip->limits.default_temp_normal_fastchg_current_ma;
-				chip->limits.temp_little_cool_fastchg_current_ma
-					= chip->limits.default_temp_little_cool_fastchg_current_ma;
-				chip->limits.temp_little_cool_fastchg_current_ma_high
-					= chip->limits.default_temp_little_cool_fastchg_current_ma_high;
-				chip->limits.temp_little_cool_fastchg_current_ma_low
-					= chip->limits.default_temp_little_cool_fastchg_current_ma_low;
-				chip->limits.temp_little_cold_fastchg_current_ma_high
-					= chip->limits.default_temp_little_cold_fastchg_current_ma_high;
-				chip->limits.temp_little_cold_fastchg_current_ma_low
-					= chip->limits.default_temp_little_cold_fastchg_current_ma_low;
-				chip->limits.temp_cool_fastchg_current_ma_high
-					= chip->limits.default_temp_cool_fastchg_current_ma_high;
-				chip->limits.temp_cool_fastchg_current_ma_low
-					= chip->limits.default_temp_cool_fastchg_current_ma_low;
-				chip->limits.temp_warm_fastchg_current_ma
-					= chip->limits.default_temp_warm_fastchg_current_ma;
-				chip->limits.input_current_charger_ma
-					= chip->limits.default_input_current_charger_ma;
+				oplus_chg_restore_default_fastchg_limits(chip);
 				oplus_chg_set_charging_current(chip);
 				oplus_chg_set_input_current_limit(chip);
 			}
@@ -7703,6 +8085,18 @@ static void oplus_chg_qc_config(struct oplus_chg_chip *chip)
 		qc_chging = true;
 	} else {
 		qc_chging = false;
+	}
+
+	if (oplus_chg_restricted_enabled()) {
+		if (qc_chging || chip->charger_volt > CHG_VOLT_7500MV) {
+			qc_chging = false;
+			oplus_chg_restore_default_fastchg_limits(chip);
+			if (chip->charger_volt > CHG_VOLT_7500MV)
+				chip->chg_ops->set_qc_config();
+			oplus_chg_set_input_current_limit(chip);
+			oplus_chg_set_charging_current(chip);
+		}
+		return;
 	}
 
 	if (qc_chging == false
@@ -7789,11 +8183,17 @@ static void oplus_chg_dual_charger_config(struct oplus_chg_chip *chip)
 	}
 }
 
-static void oplus_chg_reset_adapter_work(struct work_struct *work) {
+static void oplus_chg_reset_adapter_work(struct work_struct *work)
+{
+	if (oplus_vooc_is_early_full_fallback())
+		return;
+
 	oplus_chg_suspend_charger();
 	msleep(1000);
 	if (g_charger_chip->mmi_chg) {
 		oplus_chg_unsuspend_charger();
+		if (oplus_vooc_is_early_full_fallback())
+			return;
 		oplus_vooc_set_ap_clk_high();
 		oplus_vooc_reset_mcu();
 		mcu_status = 1;
@@ -7804,8 +8204,18 @@ static void oplus_chg_update_work(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct oplus_chg_chip *chip = container_of(dwork, struct oplus_chg_chip, update_work);
+	bool was_charger_present = chip->charger_exist;
+	bool restricted = oplus_chg_restricted_enabled();
+	int restrict_ma = oplus_chg_restricted_current_ma();
+	static bool last_restricted;
+	static int last_restrict_ma;
+	bool restrict_changed;
+	int pd_ma;
+
 	oplus_charger_detect_check(chip);
 	oplus_chg_get_battery_data(chip);
+	restrict_changed = (restricted != last_restricted) ||
+		(restricted && restrict_ma != last_restrict_ma);
 	if (chip->charger_exist) {
 		oplus_chg_aicl_check(chip);
 		oplus_chg_protection_check(chip);
@@ -7813,20 +8223,40 @@ static void oplus_chg_update_work(struct work_struct *work)
 		oplus_chg_check_status_full(chip);
 		oplus_chg_battery_notify_check(chip);
 		oplus_chg_pd_config(chip);
+		pd_ma = oplus_chg_get_pd_icl_ma();
+		if (oplus_vooc_get_allow_reading()) {
+			if (restrict_changed)
+				oplus_chg_set_charging_current(chip);
+			if (restrict_changed ||
+			    ((pd_ma >= 0 || chip->applied_pd_icl_ma >= 0) &&
+			     (pd_ma != chip->applied_pd_icl_ma ||
+			      chip->charger_type != chip->applied_pd_charger_type)))
+				oplus_chg_apply_input_current_limit(chip, pd_ma);
+			if (restrict_changed)
+				oplus_chg_notify_charger_psys(chip);
+			last_restricted = restricted;
+			last_restrict_ma = restrict_ma;
+		}
 		oplus_chg_get_chargerid_voltage(chip);
 		oplus_chg_fast_switch_check(chip);
 		oplus_chg_chargerid_switch_check(chip);
-	} else if (!chip->icon_debounce && !oplus_vooc_get_reset_adapter_st()
-			&& !oplus_vooc_is_early_stepping()
-			&& (oplus_vooc_get_fastchg_started()
-			|| oplus_vooc_get_fastchg_dummy_started()
-			|| oplus_vooc_get_fastchg_to_normal()
-			|| oplus_vooc_get_fastchg_to_warm()
-			|| oplus_vooc_get_fast_chg_type() != FASTCHG_CHARGER_TYPE_UNKOWN)) {
-		int chg_vol = oplus_chg_get_charger_voltage();
-		if (chg_vol >= 0 && chg_vol < 2000) {
-			oplus_vooc_reset_fastchg_after_usbout();
-			oplus_chg_clear_chargerid_info();
+	} else {
+		chip->applied_pd_icl_ma = -ENODATA;
+		last_restricted = restricted;
+		last_restrict_ma = restrict_ma;
+		if (!chip->icon_debounce && !oplus_vooc_get_reset_adapter_st()
+				&& !oplus_vooc_is_early_stepping()
+				&& (oplus_vooc_get_fastchg_started()
+				|| oplus_vooc_is_early_full_fallback()
+				|| oplus_vooc_get_fastchg_dummy_started()
+				|| oplus_vooc_get_fastchg_to_normal()
+				|| oplus_vooc_get_fastchg_to_warm()
+				|| oplus_vooc_get_fast_chg_type() != FASTCHG_CHARGER_TYPE_UNKOWN)) {
+			int chg_vol = oplus_chg_get_charger_voltage();
+			if (chg_vol >= 0 && chg_vol < 2000) {
+				oplus_vooc_reset_fastchg_after_usbout();
+				oplus_chg_clear_chargerid_info();
+			}
 		}
 	}
 	oplus_chg_dual_charger_config(chip);
@@ -7836,6 +8266,12 @@ static void oplus_chg_update_work(struct work_struct *work)
 	/* oplus_chg_short_c_battery_check(chip); */
 	wake_up_process(chip->shortc_thread);
 	oplus_chg_battery_update_status(chip);
+
+	/* A small AC uevent lets Health reread the updated battery status. */
+	if (was_charger_present && !chip->charger_exist && chip->ac_psy &&
+	    chip->prop_status == POWER_SUPPLY_STATUS_DISCHARGING)
+		power_supply_changed(chip->ac_psy);
+
 	oplus_chg_kpoc_power_off_check(chip);
 	oplus_chg_other_thing(chip);
 	/* run again after interval */
@@ -8169,14 +8605,21 @@ void oplus_chg_set_charger_type_unknown(void)
 	if (g_charger_chip) {
 		g_charger_chip->charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
 		g_charger_chip->real_charger_type = POWER_SUPPLY_TYPE_UNKNOWN;
+		WRITE_ONCE(g_charger_chip->early_full_vbus_since, 0);
 	}
 }
 
 int oplus_chg_get_charger_voltage(void)
 {
+	int voltage;
+
 	if (!g_charger_chip) {
 		return -500;
 	} else {
+		if (g_charger_chip->chg_ops->get_charger_volt_checked) {
+			voltage = g_charger_chip->chg_ops->get_charger_volt_checked();
+			return voltage < 0 ? -500 : voltage;
+		}
 		return g_charger_chip->chg_ops->get_charger_volt();
 	}
 }
