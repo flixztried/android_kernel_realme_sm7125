@@ -57,6 +57,7 @@
 #define ADSP_MMAP_REMOTE_HEAP_ADDR 8
 #define ADSP_MMAP_ADD_PAGES 0x1000
 #define FASTRPC_DMAHANDLE_NOMAP (16)
+#define FASTRPC_MAX_PM_TIMEOUT_MS 50
 
 #define FASTRPC_ENOSUCH 39
 #define VMID_SSC_Q6     5
@@ -413,6 +414,8 @@ struct fastrpc_file {
 	char *debug_buf;
 	/* Flag to enable PM wake/relax voting for every remote invoke */
 	int wake_enable;
+	/* Timed userspace PM votes must not share the invoke wakeup source. */
+	struct wakeup_source *pm_wake_source;
 	/* To indicate attempt has been made to allocate memory for debug_buf */
 	int debug_buf_alloced_attempted;
 };
@@ -3259,6 +3262,7 @@ static int fastrpc_file_free(struct fastrpc_file *fl)
 	spin_lock(&fl->apps->hlock);
 	hlist_del_init(&fl->hn);
 	spin_unlock(&fl->apps->hlock);
+	wakeup_source_unregister(fl->pm_wake_source);
 	kfree(fl->debug_buf);
 
 	if (!fl->sctx) {
@@ -3640,6 +3644,8 @@ static int fastrpc_device_open(struct inode *inode, struct file *filp)
 	VERIFY(err, NULL != (fl = kzalloc(sizeof(*fl), GFP_KERNEL)));
 	if (err)
 		return err;
+	if (dev_minor == MINOR_NUM_SECURE_DEV)
+		fl->pm_wake_source = wakeup_source_register(NULL, "fastrpc-pm");
 
 	context_list_ctor(&fl->clst);
 	spin_lock_init(&fl->hlock);
@@ -3798,6 +3804,23 @@ static int fastrpc_internal_control(struct fastrpc_file *fl,
 		break;
 	case FASTRPC_CONTROL_WAKELOCK:
 		fl->wake_enable = cp->wp.enable;
+		break;
+	case FASTRPC_CONTROL_PM:
+		if (fl->dev_minor != MINOR_NUM_SECURE_DEV) {
+			err = -EPERM;
+			break;
+		}
+		if (!fl->wake_enable) {
+			err = -EACCES;
+			break;
+		}
+		if (!fl->pm_wake_source) {
+			err = -ENOMEM;
+			break;
+		}
+		pm_wakeup_ws_event(fl->pm_wake_source,
+				   min_t(u32, cp->pm.timeout,
+					 FASTRPC_MAX_PM_TIMEOUT_MS), true);
 		break;
 	default:
 		err = -EBADRQC;

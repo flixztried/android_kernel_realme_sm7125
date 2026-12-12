@@ -1903,10 +1903,12 @@ static int ufshcd_devfreq_scale(struct ufs_hba *hba, bool scale_up)
 
 #if defined(OPLUS_FEATURE_UFSPLUS)
 #if defined(CONFIG_UFSTW)
-       /* Enable Write Booster if we have scaled up else disable it */
-	up_write(&hba->lock);
-	ufsf_tw_enable(&hba->ufsf, scale_up);
-        down_write(&hba->lock);
+	/* Toggle Write Booster only on storage that supports this feature. */
+	if (hba->ufsf.tw_dev_info.tw_device) {
+		up_write(&hba->lock);
+		ufsf_tw_enable(&hba->ufsf, scale_up);
+		down_write(&hba->lock);
+	}
 #endif
 #endif
 	goto clk_scaling_unprepare;
