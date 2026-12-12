@@ -75,6 +75,10 @@ struct smb_charger *g_smb_chip = NULL;
 static bool use_present_status = false;
 static bool usb_online_status = false;
 bool fg_oplus_set_input_current = false;
+void oplus_mark_input_current_configured(void)
+{
+	fg_oplus_set_input_current = true;
+}
 static int reset_time = 0;
 int qpnp_get_prop_charger_voltage_now(void);
 bool oplus_get_otg_switch_status(void);
@@ -1481,12 +1485,16 @@ static const struct apsd_result *smblib_update_usb_type(struct smb_charger *chg)
 	if (chg->pd_active) {
 		chg->real_charger_type = POWER_SUPPLY_TYPE_USB_PD;
 #ifdef VENDOR_EDIT
+		oplus_set_smb5_usb_props_type(POWER_SUPPLY_TYPE_USB_PD);
 		printk(KERN_ERR "!!!smblib_update_usb_type: APSD=%s PD=%d\n", apsd_result->name,
 			chg->pd_active);
 #endif
 
 	} else if (chg->qc3p5_detected) {
 		chg->real_charger_type = POWER_SUPPLY_TYPE_USB_HVDCP_3P5;
+#ifdef VENDOR_EDIT
+		oplus_set_smb5_usb_props_type(POWER_SUPPLY_TYPE_USB_HVDCP_3P5);
+#endif
 
 	} else {
 		/*
@@ -5134,6 +5142,8 @@ int smblib_set_prop_pd_current_max(struct smb_charger *chg,
 
 		if (val->intval != icl) {
 			power_supply_changed(chg->usb_psy);
+			if (g_oplus_chip)
+				oplus_chg_wake_update_work();
 		}
 
 	} else {
@@ -5141,6 +5151,15 @@ int smblib_set_prop_pd_current_max(struct smb_charger *chg,
 	}
 
 	return rc;
+}
+
+static int smblib_apply_force_fast_charge_icl(int usb_current)
+{
+#ifdef CONFIG_FORCE_FAST_CHARGE
+	if (force_fast_charge > 0 && usb_current == USBIN_500MA)
+		return USBIN_900MA;
+#endif
+	return usb_current;
 }
 
 static int smblib_handle_usb_current(struct smb_charger *chg,
@@ -5199,7 +5218,11 @@ static int smblib_handle_usb_current(struct smb_charger *chg,
 			 * charge with the requested current and update the
 			 * real_charger_type
 			 */
+			usb_current = smblib_apply_force_fast_charge_icl(usb_current);
 			chg->real_charger_type = POWER_SUPPLY_TYPE_USB;
+#ifdef VENDOR_EDIT
+			oplus_set_smb5_usb_props_type(POWER_SUPPLY_TYPE_USB);
+#endif
 			rc = vote(chg->usb_icl_votable, USB_PSY_VOTER,
 					true, usb_current);
 
@@ -5213,6 +5236,10 @@ static int smblib_handle_usb_current(struct smb_charger *chg,
 			if (rc < 0) {
 				return rc;
 			}
+#ifdef VENDOR_EDIT
+			if (g_oplus_chip)
+				oplus_chg_wake_update_work();
+#endif
 		}
 
 	} else {
@@ -5226,11 +5253,7 @@ static int smblib_handle_usb_current(struct smb_charger *chg,
 		if ((usb_current < SDP_CURRENT_UA) && is_flash_active(chg)) {
 			usb_current = SDP_CURRENT_UA;
 		}
-#ifdef CONFIG_FORCE_FAST_CHARGE
-		if (force_fast_charge > 0 && usb_current == USBIN_500MA) {
-			usb_current = USBIN_900MA;
-		}
-#endif
+		usb_current = smblib_apply_force_fast_charge_icl(usb_current);
 
 		rc = vote(chg->usb_icl_votable, USB_PSY_VOTER, true,
 				usb_current);
@@ -5557,6 +5580,9 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 	const union power_supply_propval *val)
 {
 	const struct apsd_result *apsd = smblib_get_apsd_result(chg);
+#ifdef VENDOR_EDIT
+	bool pd_changed = chg->pd_active != val->intval;
+#endif
 
 	int rc = 0;
 	int sec_charger;
@@ -5627,7 +5653,8 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 	smblib_update_usb_type(chg);
 #ifdef VENDOR_EDIT
 
-	if (chg->pd_active && strcmp("UNKNOWN", apsd->name) == 0) {
+	if (g_oplus_chip && (pd_changed ||
+	    (chg->pd_active && strcmp("UNKNOWN", apsd->name) == 0))) {
 		oplus_chg_wake_update_work();
 	}
 
@@ -6973,11 +7000,8 @@ static void update_sw_icl_max(struct smb_charger *chg, int pst)
 		 */
 		if (!is_client_vote_enabled(chg->usb_icl_votable,
 				USB_PSY_VOTER)) {
-#ifdef CONFIG_FORCE_FAST_CHARGE
-			int sdp_icl = (force_fast_charge > 0) ? USBIN_900MA : SDP_CURRENT_UA;
-#else
-			int sdp_icl = SDP_CURRENT_UA;
-#endif
+			int sdp_icl = smblib_apply_force_fast_charge_icl(SDP_CURRENT_UA);
+
 			/* if flash is active force 500mA */
 			vote(chg->usb_icl_votable, USB_PSY_VOTER, true,
 				is_flash_active(chg) ?
@@ -7024,11 +7048,13 @@ static void smblib_handle_apsd_done(struct smb_charger *chg, bool rising)
 
 	apsd_result = smblib_update_usb_type(chg);
 #ifdef VENDOR_EDIT
-	printk(KERN_ERR "%s: !!!fg_oplus_set_input_current[%d]\n", __FUNCTION__,
-		fg_oplus_set_input_current);
+	smblib_dbg(chg, PR_INTERRUPT, "%s: fg_oplus_set_input_current[%d]\n",
+		   __func__, fg_oplus_set_input_current);
 
 	if (fg_oplus_set_input_current == false) {
-		vote(chg->usb_icl_votable, USB_PSY_VOTER, true, 500000); //vote 500mA
+		int sdp_icl = smblib_apply_force_fast_charge_icl(SDP_CURRENT_UA);
+
+		vote(chg->usb_icl_votable, USB_PSY_VOTER, true, sdp_icl);
 	}
 
 #endif
@@ -12448,6 +12474,8 @@ static int smb5_init_usb_psy(struct smb5 *chip)
 #ifdef VENDOR_EDIT
 void oplus_set_smb5_usb_props_type(enum power_supply_type type)
 {
+	if (usb_psy_desc.type == type)
+		return;
 	chg_err("old type[%d], new type[%d]\n", usb_psy_desc.type, type);
 	usb_psy_desc.type = type;
 	return;
@@ -13325,8 +13353,14 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 #endif
 
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+		if (g_oplus_chip) {
+			rc = oplus_battery_get_property(psy, psp, val);
+			if (!rc)
+				break;
+		}
 		val->intval = get_client_vote(chg->fv_votable,
 				BATT_PROFILE_VOTER);
+		rc = 0;
 		break;
 
 	case POWER_SUPPLY_PROP_VOLTAGE_QNOVO:
@@ -13343,6 +13377,13 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 			val->intval *= (-1);
 		}
 
+		break;
+#else
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		rc = oplus_battery_get_property(psy, psp, val);
+		/* Convert the gauge reading to uA, positive while charging. */
+		if (!rc)
+			val->intval *= -1000;
 		break;
 #endif
 
@@ -13473,7 +13514,7 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 #ifdef VENDOR_EDIT
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		if (g_oplus_chip) {
-			rc = oplus_usb_get_property(psy, psp, val);
+			rc = oplus_battery_get_property(psy, psp, val);
 			break;
 		}
 		rc = smblib_get_prop_input_current_settled(chg, val);
@@ -16799,6 +16840,29 @@ void oplus_enable_usb_peripheral(bool enable)
 	}
 }
 extern int oplus_pdo_select(int vbus_mv, int ibus_ma);
+
+static int oplus_chg_pd_select_5v(struct oplus_chg_chip *chip, int ibus_ma,
+		bool drop_icl)
+{
+	int ret;
+	bool need_suspend = drop_icl || (chip && chip->charger_volt > 7500);
+
+	if (drop_icl)
+		chip->chg_ops->input_current_write(
+			OPCHG_INPUT_CURRENT_LIMIT_USB_MA);
+	if (need_suspend) {
+		oplus_chg_suspend_charger();
+		oplus_chg_config_charger_vsys_threshold(0x03);
+	}
+	ret = oplus_pdo_select(5000, ibus_ma);
+	if (need_suspend) {
+		if (ret >= 0)
+			msleep(300);
+		oplus_chg_unsuspend_charger();
+	}
+	return ret;
+}
+
 int oplus_chg_set_pd_config(void)
 {
 	int ret = -1;
@@ -16810,28 +16874,32 @@ int oplus_chg_set_pd_config(void)
 	if(chip->pd_svooc){
 		return 0;
 	}
+	if (qcom_is_restricted_charging_enabled()) {
+		int limit_ma = (chip->limits.input_current_charger_ma > 0)
+			? chip->limits.input_current_charger_ma
+			: OPCHG_INPUT_CURRENT_LIMIT_CHARGER_MA;
+
+		if (chip->vbatt_num == 2 ||
+		    is_vooc_support_single_batt_svooc() == true)
+			return oplus_chg_pd_select_5v(chip, limit_ma,
+						      chip->charger_volt > 7500);
+		return oplus_pdo_select(5000, limit_ma);
+	}
 	if (chip->vbatt_num == 2 || is_vooc_support_single_batt_svooc() == true) {
 		if (chip->limits.vbatt_pdqc_to_5v_thr > 0 && chip->charger_volt > 7500
 			&& chip->batt_volt > chip->limits.vbatt_pdqc_to_5v_thr) {
-			chip->chg_ops->input_current_write(500);
-			oplus_chg_suspend_charger();
-			oplus_chg_config_charger_vsys_threshold(0x03);//set Vsys Skip threshold 101%
-			ret = oplus_pdo_select(5000, 2000);
-			msleep(300);
-			printk(KERN_ERR "%s: vbus[%d], ibus[%d], ret[%d]\n", __func__, 5000, 2000, ret);
-			oplus_chg_unsuspend_charger();
+			ret = oplus_chg_pd_select_5v(chip,
+				OPCHG_INPUT_CURRENT_LIMIT_CHARGER_MA, true);
+			printk(KERN_ERR "%s: vbus[%d], ibus[%d], ret[%d]\n",
+			       __func__, 5000, OPCHG_INPUT_CURRENT_LIMIT_CHARGER_MA, ret);
 
 		} else if (chip->batt_volt < chip->limits.vbatt_pdqc_to_9v_thr) {
 			/*
 			 * MP2650 buck mode at 9V drops to REG13=0x02 (NOT_CHARGING) on this
 			 * dual-cell board, whereas 5V boost mode charges steadily at >=10W.
 			 */
-			oplus_chg_suspend_charger();
-			oplus_chg_config_charger_vsys_threshold(0x03);//set Vsys Skip threshold 101%
-			ret = oplus_pdo_select(5000, 3000);
+			ret = oplus_chg_pd_select_5v(chip, 3000, false);
 			printk(KERN_ERR "%s: vbus[%d], ibus[%d], ret[%d]\n", __func__, 5000, 3000, ret);
-			msleep(300);
-			oplus_chg_unsuspend_charger();
 		}
 
 	} else {
@@ -16891,7 +16959,7 @@ void oplus_chg_reset_mcu_work(struct work_struct *work)
 	if (!is_fastchg && oplus_chg_get_charger_subtype() != CHARGER_SUBTYPE_PD
 		&& oplus_chg_get_charger_subtype() != CHARGER_SUBTYPE_QC) {
 		pr_err("[OPLUS_CHG] reset_MCU_ready");
-		chip->chg_ops->input_current_write(500);
+		chip->chg_ops->input_current_write(OPCHG_INPUT_CURRENT_LIMIT_USB_MA);
 		oplus_chg_suspend_charger();
 
 		for (i = 0; i <= 3; i++) {
@@ -16913,7 +16981,7 @@ void oplus_chg_reset_mcu_work(struct work_struct *work)
 
 		oplus_vooc_set_ap_clk_high();
 		oplus_vooc_reset_mcu();
-		chip->chg_ops->input_current_write(500);
+		chip->chg_ops->input_current_write(OPCHG_INPUT_CURRENT_LIMIT_USB_MA);
 		oplus_chg_unsuspend_charger();
 		oplus_chg_set_input_current_limit(chip);
 		reset_time ++;
@@ -16964,9 +17032,11 @@ int oplus_chg_set_qc_config(void)
 
 	chg = &chip->pmic_spmi.smb5_chip->chg;
 
-	if (chip->limits.vbatt_pdqc_to_5v_thr > 0 && chip->charger_volt > 7500
-		&& chip->batt_volt > chip->limits.vbatt_pdqc_to_5v_thr) {
-		chip->chg_ops->input_current_write(500);
+	if (chip->charger_volt > 7500 &&
+	    (qcom_is_restricted_charging_enabled() ||
+	     (chip->limits.vbatt_pdqc_to_5v_thr > 0 &&
+	      chip->batt_volt > chip->limits.vbatt_pdqc_to_5v_thr))) {
+		chip->chg_ops->input_current_write(OPCHG_INPUT_CURRENT_LIMIT_USB_MA);
 		oplus_chg_suspend_charger();
 		oplus_chg_config_charger_vsys_threshold(0x03);//set Vsys Skip threshold 101%
 		printk(KERN_ERR "%s: set qc to 5V", __func__);
@@ -16974,7 +17044,8 @@ int oplus_chg_set_qc_config(void)
 		msleep(400);
 		oplus_chg_unsuspend_charger();
 
-	} else if (chip->batt_volt <  chip->limits.vbatt_pdqc_to_9v_thr) { // 9v
+	} else if (!qcom_is_restricted_charging_enabled() &&
+		   chip->batt_volt < chip->limits.vbatt_pdqc_to_9v_thr) { // 9v
 		printk(KERN_ERR "%s: set qc to 9V", __func__);
 		vooc_enable_cp_for_pdqc();
 		msleep(300);
@@ -17112,19 +17183,22 @@ void oplus_force_fast_charge_update(void)
 		return;
 
 	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB) {
-		int icl = (force_fast_charge > 0) ? USBIN_900MA : SDP_CURRENT_UA;
+		int icl = smblib_apply_force_fast_charge_icl(SDP_CURRENT_UA);
 		vote(chg->usb_icl_votable, USB_PSY_VOTER, true, icl);
-		if (chg->usb_psy)
-			power_supply_changed(chg->usb_psy);
 	}
 
 	if (g_oplus_chip && g_oplus_chip->charger_type == POWER_SUPPLY_TYPE_USB) {
 		oplus_chg_set_input_current_limit(g_oplus_chip);
-		if (g_oplus_chip->usb_psy)
+		if (g_oplus_chip->usb_psy && g_oplus_chip->usb_psy != chg->usb_psy)
 			power_supply_changed(g_oplus_chip->usb_psy);
 		if (g_oplus_chip->batt_psy)
 			power_supply_changed(g_oplus_chip->batt_psy);
+	} else if (g_oplus_chip && chg->real_charger_type == POWER_SUPPLY_TYPE_USB) {
+		oplus_chg_wake_update_work();
 	}
+
+	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB && chg->usb_psy)
+		power_supply_changed(chg->usb_psy);
 }
 #endif
 struct oplus_chg_operations  smb5_chg_ops = {
@@ -17813,7 +17887,7 @@ static void smb5_shutdown(struct platform_device *pdev)
 #ifdef VENDOR_EDIT
 
 	if (oplus_chg_get_charger_subtype() == CHARGER_SUBTYPE_PD) {
-			oplus_pdo_select(5000, 2000);
+			oplus_pdo_select(5000, OPCHG_INPUT_CURRENT_LIMIT_CHARGER_MA);
 	}
 
 #endif

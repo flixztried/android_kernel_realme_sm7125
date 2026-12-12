@@ -245,7 +245,7 @@ bool oplus_wpc_get_fw_updating(void)
 {
 	if (!g_wpc_chip) {
 		chg_err("g_wpc_chip null, return\n");
-		return -EINVAL;
+		return false;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_get_fw_updating) {
 		return g_wpc_chip->wpc_ops->wpc_get_fw_updating();

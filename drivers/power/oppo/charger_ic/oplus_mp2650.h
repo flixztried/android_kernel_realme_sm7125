@@ -58,6 +58,7 @@
 #define REG00_MP2650_1ST_CURRENT_LIMIT_1900MA                  (BIT(5) | BIT(2) | BIT(1))
 #define REG00_MP2650_1ST_CURRENT_LIMIT_2000MA                  (BIT(5) | BIT(3))
 #define REG00_MP2650_1ST_CURRENT_LIMIT_2400MA                  (BIT(5) | BIT(4))
+#define REG00_MP2650_1ST_CURRENT_LIMIT_3000MA                  (BIT(5) | BIT(4) | BIT(3) | BIT(2))
 #define REG00_MP2650_1ST_CURRENT_LIMIT_3600MA                  (BIT(6) | BIT(3))
 
 /* Address:01h */
@@ -577,6 +578,7 @@ struct chip_mp2650 {
         int                         hw_aicl_point;
         int                         sw_aicl_point;
         int         pre_current_ma;
+	bool pd_aicl_voltage_limited;
 
         struct pinctrl                       *pinctrl;
         
@@ -620,6 +622,7 @@ extern int mp2650_otg_disable(void);
 extern int mp2650_otg_wait_vbus_decline(void);
 extern void mp2650_dump_registers(void);
 extern int mp2650_set_voltage_slew_rate(int value);
+extern void oplus_mark_input_current_configured(void);
 #ifdef CONFIG_OPLUS_CHARGER_MTK
 #else /* CONFIG_OPLUS_CHARGER_MTK */
 extern int qpnp_get_battery_voltage(void);

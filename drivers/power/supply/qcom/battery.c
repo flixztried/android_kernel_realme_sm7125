@@ -520,8 +520,7 @@ static struct class_attribute class_attr_slave_pct =
 /************************
  * RESTRICTED CHARGIGNG *
  ************************/
-extern bool oplus_vooc_get_fastchg_started(void);
-extern bool oplus_vooc_get_fastchg_dummy_started(void);
+extern bool oplus_vooc_is_fastchg_active(void);
 extern void oplus_vooc_turn_off_fastchg(void);
 extern bool oplus_chg_wake_update_work(void);
 
@@ -530,6 +529,16 @@ bool qcom_is_restricted_charging_enabled(void)
 	return the_chip ? !!the_chip->restricted_charging_enabled : false;
 }
 EXPORT_SYMBOL(qcom_is_restricted_charging_enabled);
+
+int qcom_get_restricted_charging_current_ma(void)
+{
+	if (!the_chip || !the_chip->restricted_charging_enabled ||
+	    the_chip->restricted_current <= 0)
+		return 0;
+
+	return the_chip->restricted_current / 1000;
+}
+EXPORT_SYMBOL(qcom_get_restricted_charging_current_ma);
 
 static ssize_t restrict_chg_show(struct class *c, struct class_attribute *attr,
 		char *ubuf)
@@ -565,12 +574,11 @@ static ssize_t restrict_chg_store(struct class *c, struct class_attribute *attr,
 				chip->restricted_current);
 
 	if (chip->restricted_charging_enabled) {
-		if (oplus_vooc_get_fastchg_started() || oplus_vooc_get_fastchg_dummy_started()) {
+		if (oplus_vooc_is_fastchg_active()) {
 			oplus_vooc_turn_off_fastchg();
 		}
-	} else {
-		oplus_chg_wake_update_work();
 	}
+	oplus_chg_wake_update_work();
 
 no_change:
 	return count;
@@ -601,6 +609,8 @@ static ssize_t restrict_cur_store(struct class *c, struct class_attribute *attr,
 	vote(chip->fcc_votable, RESTRICT_CHG_VOTER,
 				chip->restricted_charging_enabled,
 				chip->restricted_current);
+	if (chip->restricted_charging_enabled)
+		oplus_chg_wake_update_work();
 
 	return count;
 }
