@@ -258,6 +258,10 @@ static void *usbpd_ipc_log;
 #define PD_STATUS_DB_LEN	5
 #define PD_BATTERY_CAP_DB_LEN	9
 
+/* Later PD revisions append fields to these extended data blocks. */
+#define PD_SRC_CAP_EXT_DB_MAX_LEN	25
+#define PD_STATUS_DB_MAX_LEN		7
+
 #define PD_MAX_EXT_MSG_LEN		260
 #define PD_MAX_EXT_MSG_LEGACY_LEN	26
 
@@ -1021,8 +1025,16 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 {
 	struct rx_msg *rx_msg;
 	u16 bytes_to_copy;
-	u16 ext_hdr = *(u16 *)buf;
+	u16 ext_hdr;
+	u16 chunk_offset;
 	u8 chunk_num;
+
+	if (len < sizeof(ext_hdr)) {
+		usbpd_err(&pd->dev, "extended message missing header, length: %zu\n",
+			len);
+		return NULL;
+	}
+	memcpy(&ext_hdr, buf, sizeof(ext_hdr));
 
 	if (!PD_MSG_EXT_HDR_IS_CHUNKED(ext_hdr)) {
 		usbpd_err(&pd->dev, "unchunked extended messages unsupported\n");
@@ -1046,6 +1058,7 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 	}
 
 	chunk_num = PD_MSG_EXT_HDR_CHUNK_NUM(ext_hdr);
+	chunk_offset = chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN;
 	if (!chunk_num) {
 		/* allocate new message if first chunk */
 		rx_msg = kzalloc(sizeof(*rx_msg) +
@@ -1068,6 +1081,10 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 		}
 
 		rx_msg = pd->rx_ext_msg;
+		if (chunk_offset >= rx_msg->data_len) {
+			usbpd_err(&pd->dev, "extended message chunk outside data block\n");
+			return NULL;
+		}
 	}
 
 	/*
@@ -1077,23 +1094,22 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 	 * - for chunks 0..N-2, copy 26 bytes
 	 * - for the last chunk (N-1), copy the remainder
 	 */
-	bytes_to_copy =
-		min((rx_msg->data_len - chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN),
-			PD_MAX_EXT_MSG_LEGACY_LEN);
+	bytes_to_copy = min(rx_msg->data_len - chunk_offset,
+			    PD_MAX_EXT_MSG_LEGACY_LEN);
 
-	/* check against received length to avoid overrun */
 	if (bytes_to_copy > len - sizeof(ext_hdr)) {
-		usbpd_warn(&pd->dev, "not enough bytes in chunk, expected:%u received:%lu\n",
+		usbpd_warn(&pd->dev, "not enough bytes in chunk, expected: %u received: %zu\n",
 			bytes_to_copy, len - sizeof(ext_hdr));
-		bytes_to_copy = len - sizeof(ext_hdr);
+		if (!chunk_num)
+			kfree(rx_msg);
+		return NULL;
 	}
 
-	memcpy(rx_msg->payload + chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN, buf + 2,
-			bytes_to_copy);
+	memcpy(rx_msg->payload + chunk_offset, buf + sizeof(ext_hdr),
+	       bytes_to_copy);
 
 	/* request next chunk? */
-	if ((rx_msg->data_len - chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN) >
-			PD_MAX_EXT_MSG_LEGACY_LEN) {
+	if (rx_msg->data_len - chunk_offset > PD_MAX_EXT_MSG_LEGACY_LEN) {
 		struct pd_request_chunk *req;
 
 		if (pd->rx_ext_msg && pd->rx_ext_msg != rx_msg) {
@@ -3051,13 +3067,13 @@ static void usbpd_sm(struct work_struct *w)
 				power_supply_set_property(pd->usb_psy,
 					POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
 			} else {
+				int requested_ua = pd->requested_current * 1000;
+
 				/* decreasing current? */
 				ret = power_supply_get_property(pd->usb_psy,
 					POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
-				if (!ret &&
-					pd->requested_current < val.intval) {
-					val.intval =
-						pd->requested_current * 1000;
+				if (!ret && requested_ua < val.intval) {
+					val.intval = requested_ua;
 					power_supply_set_property(pd->usb_psy,
 					     POWER_SUPPLY_PROP_PD_CURRENT_MAX,
 					     &val);
@@ -3192,10 +3208,13 @@ static void usbpd_sm(struct work_struct *w)
 			kick_sm(pd, 150);
 			break;
 		} else if (IS_EXT(rx_msg, MSG_SOURCE_CAPABILITIES_EXTENDED)) {
-			if (rx_msg->data_len != PD_SRC_CAP_EXT_DB_LEN) {
-				usbpd_err(&pd->dev, "Invalid src cap ext db\n");
+			if (rx_msg->data_len < PD_SRC_CAP_EXT_DB_LEN ||
+			    rx_msg->data_len > PD_SRC_CAP_EXT_DB_MAX_LEN) {
+				usbpd_err(&pd->dev, "Invalid src cap ext db length: %u\n",
+					  rx_msg->data_len);
 				break;
 			}
+			/* Keep the existing 24-byte userspace representation. */
 			memcpy(&pd->src_cap_ext_db, rx_msg->payload,
 				sizeof(pd->src_cap_ext_db));
 			complete(&pd->is_ready);
@@ -3210,10 +3229,13 @@ static void usbpd_sm(struct work_struct *w)
 			complete(&pd->is_ready);
 			break;
 		} else if (IS_EXT(rx_msg, MSG_STATUS)) {
-			if (rx_msg->data_len != PD_STATUS_DB_LEN) {
-				usbpd_err(&pd->dev, "Invalid status db\n");
+			if (rx_msg->data_len < PD_STATUS_DB_LEN ||
+			    rx_msg->data_len > PD_STATUS_DB_MAX_LEN) {
+				usbpd_err(&pd->dev, "Invalid status db length: %u\n",
+					  rx_msg->data_len);
 				break;
 			}
+			/* Preserve the five-byte status ABI and its existing fields. */
 			memcpy(&pd->status_db, rx_msg->payload,
 				sizeof(pd->status_db));
 			kobject_uevent(&pd->dev.kobj, KOBJ_CHANGE);
@@ -4589,6 +4611,9 @@ int oplus_pdo_select(int vbus_mv, int ibus_ma)
 	u32 pdo = 0;
 	struct usbpd *pd = pd_lobal;
 
+	if (!pd)
+		return -ENODEV;
+
 	for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
 		pdo = pd->received_pdos[i];
 		if (vbus_mv == PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50 || pdo == 0)
@@ -4619,6 +4644,14 @@ int oplus_pdo_select(int vbus_mv, int ibus_ma)
 				vbus_mv, PD_SRC_PDO_FIXED_VOLTAGE(pd->received_pdos[i]) * 50);
 		}
 		rc = -EINVAL;
+		goto out;
+	}
+
+	if (pd->in_explicit_contract && pd->selected_pdo == i + 1 &&
+	    pd->current_voltage == vbus_mv * 1000 &&
+	    PD_SRC_PDO_TYPE(pdo) == PD_SRC_PDO_TYPE_FIXED &&
+	    pd->requested_current == ibus_ma) {
+		rc = 0;
 		goto out;
 	}
 

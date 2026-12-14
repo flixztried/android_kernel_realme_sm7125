@@ -1030,14 +1030,14 @@ bool pm_wakeup_pending(void)
 		//Nanwei.Deng@BSP.Power.Basic, 2020/07/27, add for wakelock profiler
 		pr_debug("PM: Wakeup pending, aborting suspend\n");
 		#else
-		pr_info("PM: Wakeup pending, aborting suspend\n");
+		pr_debug("PM: Wakeup pending, aborting suspend\n");
 		wakeup_reasons_statics(IRQ_NAME_ABORT, WS_CNT_ABORT);
 		#endif /* OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG */
 		pm_print_active_wakeup_sources();
 		pm_get_active_wakeup_sources(suspend_abort,
 					     MAX_SUSPEND_ABORT_LEN);
 		log_suspend_abort_reason(suspend_abort);
-		pr_info("PM: %s\n", suspend_abort);
+		pr_debug("PM: %s\n", suspend_abort);
 	}
 
 	return ret || atomic_read(&pm_abort_suspend) > 0;
@@ -1080,7 +1080,7 @@ void pm_system_irq_wakeup(unsigned int irq_number)
 
 			#ifdef OPLUS_FEATURE_POWERINFO_STANDBY
 			//Nanwei.Deng@BSP.Power.Basic, 2020/07/27, add for wakelock profiler
-			pr_info("%s: resume caused by irq=%d, name=%s\n", __func__, irq_number, name);
+			pr_debug("%s: resume caused by irq=%d, name=%s\n", __func__, irq_number, name);
 			wakeup_reasons_statics(name, WS_CNT_POWERKEY|WS_CNT_RTCALARM);
 			#endif /* OPLUS_FEATURE_POWERINFO_STANDBY */
 		}

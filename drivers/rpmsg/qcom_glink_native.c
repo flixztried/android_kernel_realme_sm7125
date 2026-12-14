@@ -2095,7 +2095,6 @@ struct qcom_glink *qcom_glink_native_probe(struct device *dev,
 		ret = -ENOMEM;
 		goto unregister;
 	}
-	irqflags |= IRQF_NO_SUSPEND;
 #endif
 	ret = devm_request_irq(dev, irq, qcom_glink_native_intr,
 			       irqflags, irq_name, glink);

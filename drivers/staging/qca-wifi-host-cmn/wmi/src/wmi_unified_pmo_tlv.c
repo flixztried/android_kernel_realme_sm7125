@@ -948,6 +948,9 @@ static QDF_STATUS extract_gtk_rsp_event_tlv(wmi_unified_t wmi_handle,
 {
 	WMI_GTK_OFFLOAD_STATUS_EVENT_fixed_param *fixed_param;
 	WMI_GTK_OFFLOAD_STATUS_EVENTID_param_tlvs *param_buf;
+	const size_t required_len =
+		offsetof(WMI_GTK_OFFLOAD_STATUS_EVENT_fixed_param,
+			 replay_counter) + GTK_REPLAY_COUNTER_BYTES;
 
 	param_buf = (WMI_GTK_OFFLOAD_STATUS_EVENTID_param_tlvs *)evt_buf;
 	if (!param_buf) {
@@ -955,7 +958,10 @@ static QDF_STATUS extract_gtk_rsp_event_tlv(wmi_unified_t wmi_handle,
 		return QDF_STATUS_E_INVAL;
 	}
 
-	if (len < sizeof(WMI_GTK_OFFLOAD_STATUS_EVENT_fixed_param)) {
+	/* Older firmware omits the trailing key fields that we do not read. */
+	if (len < required_len || !param_buf->fixed_param ||
+	    WMITLV_GET_TLVLEN(param_buf->fixed_param->tlv_header) <
+		    required_len - WMI_TLV_HDR_SIZE) {
 		WMI_LOGE("Invalid length for GTK status");
 		return QDF_STATUS_E_INVAL;
 	}

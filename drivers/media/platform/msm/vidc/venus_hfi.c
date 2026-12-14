@@ -13,6 +13,7 @@
 
 #include <asm/dma-iommu.h>
 #include <asm/memory.h>
+#include <dt-bindings/msm/msm-bus-ids.h>
 #include <linux/clk/qcom.h>
 #include <linux/coresight-stm.h>
 #include <linux/delay.h>
@@ -1081,6 +1082,31 @@ static int __devfreq_get_status(struct device *devfreq_dev,
 
 err_unknown_device:
 	return rc;
+}
+
+static int __vote_power_on_buses(struct venus_hfi_device *device)
+{
+	struct bus_info *bus;
+	int rc;
+
+	venus_hfi_for_each_bus(device, bus) {
+		unsigned long freq = bus->range[0];
+
+		if (!bus->is_prfm_gov_used)
+			continue;
+		if (bus->slave != MSM_BUS_SLAVE_VENUS_CFG &&
+		    !(of_device_is_compatible(device->res->pdev->dev.of_node,
+					      "qcom,atoll-vidc") &&
+		      bus->master == MSM_BUS_MASTER_VIDEO_P0 &&
+		      bus->slave == MSM_BUS_SLAVE_EBI_CH0))
+			continue;
+
+		rc = __devfreq_target(bus->dev, &freq, 0);
+		if (rc)
+			return rc;
+	}
+
+	return 0;
 }
 
 static int __unvote_buses(struct venus_hfi_device *device)
@@ -4012,7 +4038,7 @@ static inline int __unprepare_ahb2axi_bridge(struct venus_hfi_device *device,
 
 static inline int __prepare_enable_clks(struct venus_hfi_device *device)
 {
-	struct clock_info *cl = NULL, *cl_fail = NULL;
+	struct clock_info *cl;
 	int rc = 0, c = 0;
 
 	if (!device) {
@@ -4044,8 +4070,8 @@ static inline int __prepare_enable_clks(struct venus_hfi_device *device)
 		}
 		rc = clk_prepare_enable(cl->clk);
 		if (rc) {
-			dprintk(VIDC_ERR, "Failed to enable clocks\n");
-			cl_fail = cl;
+			dprintk(VIDC_ERR, "Failed to enable clock %s: %d\n",
+				cl->name, rc);
 			goto fail_clk_enable;
 		}
 
@@ -4057,7 +4083,8 @@ static inline int __prepare_enable_clks(struct venus_hfi_device *device)
 	return rc;
 
 fail_clk_enable:
-	venus_hfi_for_each_clock_reverse_continue(device, cl, c) {
+	while (c > 0) {
+		cl = &device->res->clock_set.clock_tbl[--c];
 		dprintk(VIDC_ERR, "Clock: %s disable and unprepare\n",
 			cl->name);
 		clk_disable_unprepare(cl->clk);
@@ -4682,16 +4709,20 @@ static int __venus_power_on(struct venus_hfi_device *device)
 {
 	int rc = 0;
 
-
 	if (device->power_enabled)
 		return 0;
 
 	device->power_enabled = true;
 
+	/* Vote the buses before enabling the Venus power domain and clocks. */
+	rc = __vote_power_on_buses(device);
+	if (rc)
+		goto fail_unvote_buses;
+
 	rc = __enable_regulators(device);
 	if (rc) {
 		dprintk(VIDC_ERR, "Failed to enable GDSC, err = %d\n", rc);
-		goto fail_enable_gdsc;
+		goto fail_unvote_buses;
 	}
 
 	rc = __prepare_ahb2axi_bridge(device);
@@ -4736,9 +4767,8 @@ static int __venus_power_on(struct venus_hfi_device *device)
 
 fail_enable_clks:
 	__disable_regulators(device);
-fail_enable_gdsc:
+fail_unvote_buses:
 	__unvote_buses(device);
-fail_vote_buses:
 	device->power_enabled = false;
 	return rc;
 }

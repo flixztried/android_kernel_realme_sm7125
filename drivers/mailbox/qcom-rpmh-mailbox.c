@@ -28,6 +28,7 @@
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
 #include <linux/platform_device.h>
+#include <linux/ratelimit.h>
 #include <linux/spinlock.h>
 
 #include <asm/arch_timer.h>
@@ -948,6 +949,7 @@ static void chan_debug(struct mbox_chan *chan)
  */
 static int chan_tcs_write(struct mbox_chan *chan, void *data)
 {
+	static DEFINE_RATELIMIT_STATE(tcs_busy_rs, 5 * HZ, 10);
 	struct rsc_drv *drv = container_of(chan->mbox, struct rsc_drv, mbox);
 	struct tcs_mbox_msg *msg = data;
 	const struct device *dev = chan->cl->dev;
@@ -1015,7 +1017,9 @@ tx_fail:
 
 	/* If we were just busy waiting for TCS, dump the state and return */
 	if (ret == -EBUSY) {
-		dev_err_ratelimited(chan->cl->dev,
+		/* The platform disables the global default rate limit. */
+		if (__ratelimit(&tcs_busy_rs))
+			dev_err(chan->cl->dev,
 				"TCS Busy, retrying RPMH message send\n");
 		ret = -EAGAIN;
 	}

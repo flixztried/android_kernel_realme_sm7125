@@ -277,12 +277,12 @@ static int pmicWd_pm_notifier(struct notifier_block *nb,
 	switch (event) {
 	case PM_SUSPEND_PREPARE:
 		pon->suspend_state = 0x80 ;
-		pr_info("pmicwd start suspend\n");
+		pr_debug("pmicwd start suspend\n");
 		break;
 
 	case PM_POST_SUSPEND:
 		pon->suspend_state = 0;
-		pr_info("pmicwd finish resume\n");
+		pr_debug("pmicwd finish resume\n");
 		break;
 	}
 
@@ -517,12 +517,12 @@ static int qpnp_suspend(struct device *dev)
 	}
 	if(!(pon->pmicwd_state & 0xff))
 	{
-		dev_err(pon->dev, "%s:qpnp_suspend disable wd\n",dev_name(dev));
+		dev_dbg(pon->dev, "%s:qpnp_suspend disable wd\n",dev_name(dev));
 		return 0;
 	}
 	pon->suspend_state = 0;
 	time = (pon->pmicwd_state >> 8)&0xff;
-	dev_info(pon->dev, "%s:qpnp_suspend wd has enable\n",dev_name(dev));
+	dev_dbg(pon->dev, "%s:qpnp_suspend wd has enable\n",dev_name(dev));
 	qpnp_pon_wd_pet();
 	setalarm(time - 30,true);
 	return 0;

@@ -425,8 +425,11 @@
 	qcom,float-option = <1>;
 
 	//for oplus chg framework:
+	/* Match the PM6150 thermal cooling map levels in sdmmagpie-thermal-overlay. */
+	qcom,thermal-mitigation = <4200000 3500000 3000000
+			2500000 2000000 1500000 1000000 500000>;
 	qcom,input_current_charger_ma = <2000>;
-	qcom,pd_input_current_charger_ma = <2400>;
+	qcom,pd_input_current_charger_ma = <3000>;
 	qcom,qc_input_current_charger_ma = <2000>;
 
 	qcom,input_current_usb_ma = <500>;

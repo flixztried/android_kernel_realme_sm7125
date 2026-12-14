@@ -501,7 +501,7 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 #endif /* OPLUS_FEATURE_TP_BASIC */
 	#ifdef OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG
 	//Nanwei.Deng@BSP.CHG.Basic 2018/05/03 modify for power debug
-	pr_info("%s syscore_suspend\n", __func__);
+	pr_debug("%s syscore_suspend\n", __func__);
 	#endif /* OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG */
 
 
@@ -607,7 +607,7 @@ int suspend_devices_and_enter(suspend_state_t state)
 
 	#ifdef OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG
 	//Nanwei.Deng@BSP.CHG.Basic 2018/05/03 modify for power debug
-	pr_info("suspend_enter end, error:%d, wakeup:%d\n", error, wakeup);
+	pr_debug("suspend_enter end, error:%d, wakeup:%d\n", error, wakeup);
 	#endif /* OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG */
 
  Resume_devices:
@@ -655,7 +655,7 @@ static DECLARE_WORK(sys_sync_work, sys_sync_work_func);
 static DECLARE_WAIT_QUEUE_HEAD(sys_sync_wait);
 static void sys_sync_work_func(struct work_struct *work)
 {
-	printk(KERN_INFO "PM: Syncing filesystems ... \n");
+	pr_debug("PM: Syncing filesystems ...\n");
 	sys_sync();
 	sys_sync_completed = true;
 	wake_up(&sys_sync_wait);
@@ -671,11 +671,11 @@ static int sys_sync_queue(void)
 			while (wait_event_timeout(sys_sync_wait, sys_sync_completed,
 						msecs_to_jiffies(100)) == 0) {
 				if (pm_wakeup_pending()) {
-					pr_info("PM: Pre-Syncing abort\n");
+					pr_debug("PM: Pre-Syncing abort\n");
 					goto abort;
 				}
 			}
-			pr_info("PM: Pre-Syncing done\n");
+			pr_debug("PM: Pre-Syncing done\n");
 		}
 		sys_sync_completed = false;
 		schedule_work(&sys_sync_work);
@@ -684,12 +684,12 @@ static int sys_sync_queue(void)
 	while (wait_event_timeout(sys_sync_wait, sys_sync_completed,
 					msecs_to_jiffies(100)) == 0) {
 		if (pm_wakeup_pending()) {
-			pr_info("PM: Syncing abort\n");
+			pr_debug("PM: Syncing abort\n");
 			goto abort;
 		}
 	}
 
-	pr_info("PM: Syncing done\n");
+	pr_debug("PM: Syncing done\n");
 	return 0;
 abort:
 	return -EAGAIN;
@@ -762,10 +762,10 @@ static int enter_state(suspend_state_t state)
 		goto Unlock;
 	#else
 	if (error) {
-		pr_info("%s suspend_prepare error:%d\n", __func__, error);
+		pr_debug("%s suspend_prepare error:%d\n", __func__, error);
 		goto Unlock;
 	}
-	pr_info("%s suspend_prepare success\n", __func__);
+	pr_debug("%s suspend_prepare success\n", __func__);
 	#endif /* OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG */
 
 	if (suspend_test(TEST_FREEZER))
@@ -778,7 +778,7 @@ static int enter_state(suspend_state_t state)
 	pm_restore_gfp_mask();
 	#ifdef OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG
 	//Nanwei.Deng@BSP.CHG.Basic 2018/05/03 modify for power debug
-	pr_info("%s suspend_devices_and_enter end\n", __func__);
+	pr_debug("%s suspend_devices_and_enter end\n", __func__);
 	#endif /* OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG */
 
  Finish:
@@ -799,11 +799,11 @@ static void pm_suspend_marker(char *annotation)
 	rtc_time_to_tm(ts.tv_sec, &tm);
 #ifndef OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG
 //Nanwei.Deng@BSP.CHG.Basic 2018/05/03 modify for power debug
-	pr_info("PM: suspend %s %d-%02d-%02d %02d:%02d:%02d.%09lu UTC\n",
+	pr_debug("PM: suspend %s %d-%02d-%02d %02d:%02d:%02d.%09lu UTC\n",
 		annotation, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
 		tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec);
 #else
-	pr_err("PM: suspend %s %d-%02d-%02d %02d:%02d:%02d.%09lu UTC\n",
+	pr_debug("PM: suspend %s %d-%02d-%02d %02d:%02d:%02d.%09lu UTC\n",
 		annotation, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
 		tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec);
 #endif /* OPLUS_FEATURE_POWERINFO_STANDBY_DEBUG */
@@ -824,7 +824,7 @@ int pm_suspend(suspend_state_t state)
 		return -EINVAL;
 
 	pm_suspend_marker("entry");
-	pr_info("suspend entry (%s)\n", mem_sleep_labels[state]);
+	pr_debug("suspend entry (%s)\n", mem_sleep_labels[state]);
 	error = enter_state(state);
 	if (error) {
 		suspend_stats.fail++;
@@ -833,7 +833,7 @@ int pm_suspend(suspend_state_t state)
 		suspend_stats.success++;
 	}
 	pm_suspend_marker("exit");
-	pr_info("suspend exit\n");
+	pr_debug("suspend exit\n");
 	measure_wake_up_time();
 	return error;
 }

@@ -168,7 +168,7 @@ void oplus_wpc_dcin_irq_enable(bool enable)
 bool oplus_wireless_charge_start(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return false;
 	}
 	if (g_wpc_chip->wpc_ops->wireless_charge_start) {
@@ -181,7 +181,7 @@ bool oplus_wireless_charge_start(void)
 bool oplus_wpc_get_normal_charging(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return false;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_get_normal_charging) {
@@ -194,7 +194,7 @@ bool oplus_wpc_get_normal_charging(void)
 bool oplus_wpc_get_fast_charging(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return false;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_get_fast_charging) {
@@ -207,7 +207,7 @@ bool oplus_wpc_get_fast_charging(void)
 bool oplus_wpc_get_otg_charging(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return false;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_get_otg_charging) {
@@ -222,7 +222,7 @@ bool oplus_wpc_get_otg_charging(void)
 bool oplus_wpc_get_ffc_charging(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return false;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_get_ffc_charging) {
@@ -235,7 +235,7 @@ bool oplus_wpc_get_ffc_charging(void)
 bool oplus_wpc_check_chip_is_null(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return true;
 	}
 	return false;
@@ -244,8 +244,8 @@ bool oplus_wpc_check_chip_is_null(void)
 bool oplus_wpc_get_fw_updating(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
-		return -EINVAL;
+		chg_debug("g_wpc_chip null, return\n");
+		return false;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_get_fw_updating) {
 		return g_wpc_chip->wpc_ops->wpc_get_fw_updating();
@@ -258,7 +258,7 @@ bool oplus_wpc_get_fw_updating(void)
 int oplus_wpc_get_adapter_type(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return -EINVAL;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_get_adapter_type) {
@@ -272,7 +272,7 @@ int oplus_wpc_get_adapter_type(void)
 void oplus_wpc_print_log(void)
 {
 	if (!g_wpc_chip) {
-		chg_err("g_wpc_chip null, return\n");
+		chg_debug("g_wpc_chip null, return\n");
 		return;
 	}
 	if (g_wpc_chip->wpc_ops->wpc_print_log) {

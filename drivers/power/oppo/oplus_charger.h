@@ -109,6 +109,7 @@
 #define OPCHG_INPUT_CURRENT_LIMIT_USB_MA	500
 #define OPCHG_INPUT_CURRENT_LIMIT_CDP_MA	1500
 #define OPCHG_INPUT_CURRENT_LIMIT_LED_MA	1200
+#define OPCHG_INPUT_CURRENT_LIMIT_PD_LED_MA	2400
 #define OPCHG_INPUT_CURRENT_LIMIT_CAMERA_MA	1000
 #define OPCHG_INPUT_CURRENT_LIMIT_CALLING_MA	1200
 #define OPCHG_FAST_CHG_MAX_MA			2000
@@ -176,8 +177,13 @@
 
 #define TEMPERATURE_INVALID	-2740
 
+extern int enable_charger_log;
+
 #define chg_debug(fmt, ...) \
-        printk(KERN_NOTICE "[OPLUS_CHG][%s]"fmt, __func__, ##__VA_ARGS__)
+        do { \
+                if (enable_charger_log > 0) \
+                        printk(KERN_NOTICE "[OPLUS_CHG][%s]"fmt, __func__, ##__VA_ARGS__); \
+        } while (0)
 
 #define chg_err(fmt, ...) \
         printk(KERN_ERR "[OPLUS_CHG][%s]"fmt, __func__, ##__VA_ARGS__)
@@ -617,6 +623,7 @@ struct oplus_chg_chip {
 	int real_charger_type;
 	int charger_volt;
 	int charger_volt_pre;
+	unsigned long early_full_vbus_since;
 	int sw_full_count;
 	bool sw_full;
 	bool hw_full_by_sw;
@@ -769,6 +776,9 @@ struct oplus_chg_chip {
 	int pd_svooc;
 	int pd_chging;
 	int pd_wait_svid;
+	int applied_pd_icl_ma;
+	int applied_pd_charger_type;
+	unsigned long pd_aicl_retry_at;
 	bool is_abnormal_adapter;
 	bool support_abnormal_adapter;
 	int abnormal_adapter_dis_cnt;
@@ -809,6 +819,7 @@ struct oplus_chg_operations {
 	bool (*check_charger_resume)(void);
 	int (*get_charger_type)(void);
 	int (*get_charger_volt)(void);
+	int (*get_charger_volt_checked)(void);
 	int (*get_ibus)(void);
 	int (*get_charger_current)(void);
 	int (*get_real_charger_type)(void);
@@ -839,6 +850,7 @@ struct oplus_chg_operations {
 	int (*check_rtc_reset)(void);
 #endif /* CONFIG_OPLUS_RTC_DET_SUPPORT */
 	int (*get_dyna_aicl_result) (void);
+	bool (*pd_aicl_can_retry)(void);
 	bool (*get_shortc_hw_gpio_status)(void);
 	void (*check_is_iindpm_mode) (void);
 	bool (*oplus_chg_get_pd_type) (void);
@@ -898,6 +910,7 @@ void oplus_charger_detect_check(struct oplus_chg_chip *chip);
 int oplus_chg_get_prop_batt_health(struct oplus_chg_chip *chip);
 
 bool oplus_chg_wake_update_work(void);
+int oplus_chg_get_pd_icl_ma(void);
 void oplus_chg_soc_update_when_resume(unsigned long sleep_tm_sec);
 void oplus_chg_soc_update(void);
 int oplus_chg_get_batt_volt(void);

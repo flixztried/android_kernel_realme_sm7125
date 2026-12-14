@@ -4148,6 +4148,12 @@ static int msm_dmic_event(struct snd_soc_dapm_widget *w,
 	dev_dbg(codec->dev, "%s: event %d DMIC%d dmic_gpio_cnt %d\n",
 			__func__, event, dmic_idx, *dmic_gpio_cnt);
 
+	if (!dmic_gpio || !of_device_is_available(dmic_gpio)) {
+		dev_dbg(codec->dev, "%s: DMIC%d GPIO pinctrl unavailable\n",
+			__func__, dmic_idx);
+		return 0;
+	}
+
 	switch (event) {
 	case SND_SOC_DAPM_PRE_PMU:
 		#ifdef OPLUS_ARCH_EXTENDS

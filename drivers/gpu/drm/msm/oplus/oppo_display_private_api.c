@@ -518,6 +518,10 @@ static ssize_t oppo_display_set_hbm(struct kobject *kobj,
 	printk(KERN_INFO "%s oppo_display_set_hbm = %d\n", __func__, temp_save);
 
 	if (get_oppo_display_power_status() != OPPO_DISPLAY_POWER_ON) {
+		if (temp_save == 0) {
+			__oppo_display_set_hbm(0);
+			return count;
+		}
 		printk(KERN_ERR
 			"%s oppo_display_set_hbm = %d, but now display panel status is not on\n",
 			__func__, temp_save);
@@ -2004,11 +2008,11 @@ static ssize_t oppo_display_set_dimlayer_hbm(struct kobject *kobj,
 
 	oppo_dimlayer_hbm = value;
 	
-        pr_err("debug for oppo_display_set_dimlayer_hbm get_oppo_display_power_status = %d\n",
+        pr_debug("debug for oppo_display_set_dimlayer_hbm get_oppo_display_power_status = %d\n",
 		get_oppo_display_power_status());
 #ifdef VENDOR_EDIT
 	/* Hu Jie@PSW.MM.Display.Lcd.Stability, 2019-09-27, add log at display key evevnt */
-	pr_err("debug for oppo_display_set_dimlayer_hbm set oppo_dimlayer_hbm = %d\n",
+	pr_debug("debug for oppo_display_set_dimlayer_hbm set oppo_dimlayer_hbm = %d\n",
 		oppo_dimlayer_hbm);
 #endif
 

@@ -1903,10 +1903,12 @@ static int ufshcd_devfreq_scale(struct ufs_hba *hba, bool scale_up)
 
 #if defined(OPLUS_FEATURE_UFSPLUS)
 #if defined(CONFIG_UFSTW)
-       /* Enable Write Booster if we have scaled up else disable it */
-	up_write(&hba->lock);
-	ufsf_tw_enable(&hba->ufsf, scale_up);
-        down_write(&hba->lock);
+	/* Toggle Write Booster only on storage that supports this feature. */
+	if (hba->ufsf.tw_dev_info.tw_device) {
+		up_write(&hba->lock);
+		ufsf_tw_enable(&hba->ufsf, scale_up);
+		down_write(&hba->lock);
+	}
 #endif
 #endif
 	goto clk_scaling_unprepare;
@@ -10541,7 +10543,7 @@ static void ufshcd_vreg_set_lpm(struct ufs_hba *hba)
 	} else if (!ufshcd_is_ufs_dev_active(hba)){
 #if defined(VENDOR_EDIT) && defined(CONFIG_UFSFEATURE)
 /* Hank.liu@TECH.PLAT.Storage, 2019-10-31, add UFS+ hpb and tw driver*/
-		dev_info(hba->dev, "enter LPM\n");
+		dev_dbg(hba->dev, "enter LPM\n");
 		/*
 		 * Because the Turbo Write feature need flush the data from SLC buffer
 		 * to TLC, When the device enter Hibern8. SO We keep the VCC votage alive,
