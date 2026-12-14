@@ -10543,7 +10543,7 @@ static void ufshcd_vreg_set_lpm(struct ufs_hba *hba)
 	} else if (!ufshcd_is_ufs_dev_active(hba)){
 #if defined(VENDOR_EDIT) && defined(CONFIG_UFSFEATURE)
 /* Hank.liu@TECH.PLAT.Storage, 2019-10-31, add UFS+ hpb and tw driver*/
-		dev_info(hba->dev, "enter LPM\n");
+		dev_dbg(hba->dev, "enter LPM\n");
 		/*
 		 * Because the Turbo Write feature need flush the data from SLC buffer
 		 * to TLC, When the device enter Hibern8. SO We keep the VCC votage alive,

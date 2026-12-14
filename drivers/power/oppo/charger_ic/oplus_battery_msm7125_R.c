@@ -1037,7 +1037,7 @@ int smblib_set_usb_suspend(struct smb_charger *chg, bool suspend)
 #ifdef VENDOR_EDIT
 
 	if (g_oplus_chip && g_oplus_chip->vbatt_num == 2) {
-		chg_err("svooc, suspending...\n");
+		chg_debug("svooc, suspending...\n");
 		suspend = true;
 	}
 
@@ -4762,7 +4762,7 @@ int smblib_get_prop_usb_current_now(struct smb_charger *chg,
 			val->intval = -1;
 		}
 
-		pr_err("[OPLUS_CHG], ibus current: val->intval[%d]", val->intval);
+		pr_debug("[OPLUS_CHG], ibus current: val->intval[%d]", val->intval);
 
 		return rc;
 	}
@@ -16590,7 +16590,7 @@ int oplus_chg_get_shutdown_soc(void)
 	//	return 0;
 	//}
 	if (!g_oplus_chip->healthd_ready) {
-		chg_err("tongfeng healthd_ready  not ready %s\n", __func__);
+		chg_debug("tongfeng healthd_ready  not ready %s\n", __func__);
 		return -1;
 	}
 

@@ -91,7 +91,7 @@ static bool oplus_vooc_is_battemp_exit(void)
 	if((g_vooc_chip->vooc_batt_over_high_temp != -EINVAL) &&  (g_vooc_chip->vooc_batt_over_low_temp != -EINVAL)){
 		high_temp = (temp > g_vooc_chip->vooc_batt_over_high_temp);
 		low_temp = (temp < g_vooc_chip->vooc_batt_over_low_temp);
-		chg_err("temp is %d, volt is %d, mcu_hwid_type is %d\n", temp, volt, mcu_hwid_type);
+		chg_debug("temp is %d, volt is %d, mcu_hwid_type is %d\n", temp, volt, mcu_hwid_type);
 		if (mcu_hwid_type == OPLUS_VOOC_ASIC_HWID_RK826
 		|| mcu_hwid_type == OPLUS_VOOC_ASIC_HWID_OP10
 		|| mcu_hwid_type == OPLUS_VOOC_ASIC_HWID_RT5125) {
@@ -1293,9 +1293,9 @@ static void oplus_vooc_fastchg_func(struct work_struct *work)
 			/* For op7 and op7 pro devices, no current strategy in driver, MCU will handle */
 			ret_info = RET_INFO_ALLOW_MAX_CURRENT;
 		}
-		pr_info("ctrl_by_skin_therm:%d, skin_temp:%d,ret_info:%d",
+		chg_debug("ctrl_by_skin_therm:%d, skin_temp:%d,ret_info:%d\n",
 				chip->ctrl_by_skin_therm, skin_temp, ret_info);
-		pr_info("led_on:%d,camera_on:%d,call_on:%d",
+		chg_debug("led_on:%d,camera_on:%d,call_on:%d\n",
 				g_oplus_chip->led_on, g_oplus_chip->camera_on, g_oplus_chip->calling_on);
 
 #endif
