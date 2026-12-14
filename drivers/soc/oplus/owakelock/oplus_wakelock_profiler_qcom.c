@@ -18,7 +18,7 @@ int wakeup_reasons_statics(const char *irq_name, int choose_flag)
 	if (irq_name == NULL) {
 		return false;
 	}
-	pr_info("Enter: %s, irq_name=%s, choose_flag=0x%x", __func__,
+	pr_debug("Enter: %s, irq_name=%s, choose_flag=0x%x", __func__,
 		irq_name, choose_flag);
 
 	for (i = 0; (desc = all_modules[i]) != NULL; i++) {
@@ -43,7 +43,7 @@ void wakeup_reasons_clear(int choose_flag)
 	struct wakeup_count_desc_t *desc;
 	struct ws_desc_t *ws_desc;
 
-	pr_info("Enter: %s, choose_flag=0x%x", __func__, choose_flag);
+	pr_debug("Enter: %s, choose_flag=0x%x", __func__, choose_flag);
 	for (i = 0; (desc = all_modules[i]) != NULL; i++) {
 		if (desc->module_mask & choose_flag) {
 			for (j = 0; j < desc->ws_number; j++) {
@@ -62,11 +62,11 @@ void wakeup_reasons_print(int choose_flag, int datil)
 
 	for (i = 0; (desc = all_modules[i]) != NULL; i++) {
 		if (desc->module_mask & choose_flag) {
-			pr_info("%s %lld times,\n", desc->module_name, desc->module_all_count);
+			pr_debug("%s %lld times,\n", desc->module_name, desc->module_all_count);
 			if (datil) {
 				for (j = 0; j < desc->ws_number; j++) {
 					if (desc->ws_desc[j].prop & (IRQ_PROP_REAL|IRQ_PROP_EXCHANGE)) {
-						pr_info("%s wakeup %lld times\n", desc->ws_desc[j].name, desc->ws_desc[j].count);
+						pr_debug("%s wakeup %lld times\n", desc->ws_desc[j].name, desc->ws_desc[j].count);
 					}
 				}
 			}
@@ -461,15 +461,15 @@ static int ws_fb_notify_callback(struct notifier_block *nb, unsigned long event,
 
 	if (evdata && evdata->data) {
 		blank = evdata->data;
-		pr_info("[%s], val=%ld, blank=%d\n", __func__, event, *blank);
+		pr_debug("[%s], val=%ld, blank=%d\n", __func__, event, *blank);
 
 		if (*blank == MSM_DRM_BLANK_POWERDOWN) { /*suspend*/
 			if (event == MSM_DRM_EARLY_EVENT_BLANK) { /*early event*/
-				pr_info("[%s], POWERDOWN.\n", __func__);
+				pr_debug("[%s], POWERDOWN.\n", __func__);
 			}
 		} else if (*blank == MSM_DRM_BLANK_UNBLANK) { /*resume*/
 			if (event == MSM_DRM_EVENT_BLANK) { /*event*/
-				pr_info("[%s], UNBLANK\n", __func__);
+				pr_debug("[%s], UNBLANK\n", __func__);
 			}
 		}
 
@@ -480,7 +480,7 @@ static int ws_fb_notify_callback(struct notifier_block *nb, unsigned long event,
 		} else if (event == MSM_DRM_EARLY_EVENT_BLANK) {
 			if (*blank == MSM_DRM_BLANK_POWERDOWN) {
 				/* But the real clean up operation is done by the upper layer */
-				pr_info("[%s] clean all wakeup counts.\n", __func__);
+				pr_debug("[%s] clean all wakeup counts.\n", __func__);
 			}
 		}
 	}

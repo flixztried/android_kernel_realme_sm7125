@@ -7089,7 +7089,7 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
 
     if (evdata && evdata->data && ts && ts->chip_data) {
         blank = evdata->data;
-        TPD_INFO("%s: event = %ld, blank = %d\n", __func__, event, *blank);
+        TPD_DEBUG("%s: event = %ld, blank = %d\n", __func__, event, *blank);
 #ifdef CONFIG_DRM_MSM
         if (*blank == MSM_DRM_BLANK_POWERDOWN) { //suspend
             if (event == MSM_DRM_EARLY_EVENT_BLANK) {    //early event
@@ -7099,7 +7099,7 @@ static int fb_notifier_callback(struct notifier_block *self, unsigned long event
 #endif
                 timed_out = wait_for_completion_timeout(&ts->pm_complete, 0.5 * HZ); //wait resume over for 0.5s
                 if ((0 == timed_out) || (ts->pm_complete.done)) {
-                    TPD_INFO("completion state, timed_out:%d, done:%d\n", timed_out, ts->pm_complete.done);
+                    TPD_DEBUG("completion state, timed_out:%d, done:%d\n", timed_out, ts->pm_complete.done);
                 }
 
                 ts->suspend_state = TP_SUSPEND_EARLY_EVENT;      //set suspend_resume_state

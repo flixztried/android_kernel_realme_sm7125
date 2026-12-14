@@ -177,8 +177,13 @@
 
 #define TEMPERATURE_INVALID	-2740
 
+extern int enable_charger_log;
+
 #define chg_debug(fmt, ...) \
-        printk(KERN_NOTICE "[OPLUS_CHG][%s]"fmt, __func__, ##__VA_ARGS__)
+        do { \
+                if (enable_charger_log > 0) \
+                        printk(KERN_NOTICE "[OPLUS_CHG][%s]"fmt, __func__, ##__VA_ARGS__); \
+        } while (0)
 
 #define chg_err(fmt, ...) \
         printk(KERN_ERR "[OPLUS_CHG][%s]"fmt, __func__, ##__VA_ARGS__)

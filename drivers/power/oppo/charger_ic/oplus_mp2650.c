@@ -475,7 +475,7 @@ int mp2650_input_current_limit_ctrl_by_vooc_write(int current_ma)
 
 	tmp = tmp * 50;
 	for (count=(tmp / 500); count > 0; count--) {
-		chg_err("set charge current limit = %d\n", 500*count);
+		chg_debug("set charge current limit = %d\n", 500*count);
 		tmp = 500*count - REG00_MP2650_1ST_CURRENT_LIMIT_OFFSET;
 		tmp = tmp / REG00_MP2650_1ST_CURRENT_LIMIT_STEP;
 		rc = mp2650_config_interface(REG00_MP2650_ADDRESS, tmp << REG00_MP2650_1ST_CURRENT_LIMIT_SHIFT, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
@@ -484,14 +484,14 @@ int mp2650_input_current_limit_ctrl_by_vooc_write(int current_ma)
 	}
 
 	for (count=1; count <= (current_ma /500); count++) {
-		chg_err("set charge current limit = %d\n", 500*count);
+		chg_debug("set charge current limit = %d\n", 500*count);
 		tmp = 500*count - REG00_MP2650_1ST_CURRENT_LIMIT_OFFSET;
 		tmp = tmp / REG00_MP2650_1ST_CURRENT_LIMIT_STEP;
 		rc = mp2650_config_interface(REG00_MP2650_ADDRESS, tmp << REG00_MP2650_1ST_CURRENT_LIMIT_SHIFT, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
 		rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, tmp << REG0F_MP2650_2ND_CURRENT_LIMIT_SHIFT, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
 		msleep(25);
 	}
-	chg_err("set charge ctrl_by_vooc current limit = %d\n", current_ma);
+	chg_debug("set charge ctrl_by_vooc current limit = %d\n", current_ma);
 	tmp = current_ma - REG00_MP2650_1ST_CURRENT_LIMIT_OFFSET;
 	tmp = tmp / REG00_MP2650_1ST_CURRENT_LIMIT_STEP;
 
@@ -686,7 +686,7 @@ int mp2650_charging_current_write_fast(int chg_cur)
 		return 0;
 	}
 
-    chg_err("set charge current = %d\n", chg_cur);
+    chg_debug("set charge current = %d\n", chg_cur);
 
     	
 	tmp = chg_cur - REG02_MP2650_CHARGE_CURRENT_SETTING_OFFSET;
@@ -939,7 +939,7 @@ static void mp2650_wdt_enable(bool wdt_enable)
 	else
 		mp2650_set_wdt_timer(REG09_MP2650_WTD_TIMER_DISABLE);
 
-	chg_err("mp2650_wdt_enable[%d]\n", wdt_enable);
+	chg_debug("mp2650_wdt_enable[%d]\n", wdt_enable);
 }
 
 int mp2650_enable_charging(void)
@@ -958,7 +958,7 @@ int mp2650_enable_charging(void)
 		chg_err("Couldn'tmp2650_enable_charging rc = %d\n", rc);
 	}
 
-	chg_err("mp2650_enable_charging \n");
+	chg_debug("mp2650_enable_charging \n");
 	return rc;
 }
 
@@ -967,7 +967,7 @@ int mp2650_disable_charging(void)
 	int rc;
     struct chip_mp2650 *chip = charger_ic;
 
-    chg_err(" mp2650_disable_charging \n");
+    chg_debug(" mp2650_disable_charging \n");
 
 	if(atomic_read(&chip->charger_suspended) == 1) {	
 		chg_err(" charger_suspended \n");
@@ -1637,7 +1637,7 @@ void mp2650_dump_registers(void)
     struct chip_mp2650 *chip = charger_ic;
     unsigned int val_buf[MP2650_DUMP_MAX_REG + 3] = {0x0};
 
-	if(atomic_read(&chip->charger_suspended) == 1) {
+	if (enable_charger_log < 2 || atomic_read(&chip->charger_suspended) == 1) {
 		return ;
 	}
 
@@ -1658,7 +1658,7 @@ void mp2650_dump_registers(void)
              chg_err("Couldn't  read 0x49 rc = %d\n", rc);
         }
 
-        printk(KERN_ERR "mp2650_dump_reg: [0x%02x, 0x%02x, 0x%02x, 0x%02x], [0x%02x, 0x%02x, 0x%02x, 0x%02x], "
+        printk(KERN_NOTICE "mp2650_dump_reg: [0x%02x, 0x%02x, 0x%02x, 0x%02x], [0x%02x, 0x%02x, 0x%02x, 0x%02x], "
 		"[0x%02x, 0x%02x, 0x%02x, 0x%02x], [0x%02x, 0x%02x, 0x%02x, 0x%02x], "
 		"[0x%02x, 0x%02x, 0x%02x, 0x%02x], [0x%02x, 0x%02x, 0x%02x, 0x%02x], "
 		"[0x%02x, 0x%02x, 0x%02x, 0x%02x], [0x%02x, 0x%02x, 0x%02x, 0x%02x], "
@@ -1723,7 +1723,7 @@ int mp2650_input_current_limit_without_aicl(int current_ma)
     WRITE_ONCE(aicl_result, current_ma);
 
     reg_val = current_ma / REG00_MP2650_1ST_CURRENT_LIMIT_STEP;
-    chg_err(" reg_val current [%d]ma\n", current_ma);
+    chg_debug(" reg_val current [%d]ma\n", current_ma);
     rc = mp2650_config_interface(REG00_MP2650_ADDRESS, reg_val, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
     rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, reg_val, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
 	

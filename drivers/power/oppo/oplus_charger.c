@@ -109,7 +109,7 @@ static struct oplus_chg_chip *g_charger_chip = NULL;
 #define OPLUS_CHG_DEFAULT_CHARGING_CURRENT	512
 #define CHG_VOLT_7500MV 7500
 
-int enable_charger_log = 2;
+int enable_charger_log = 1;
 int charger_abnormal_log = 0;
 int tbatt_pwroff_enable = 1;
 static int mcu_status = 0;
@@ -591,7 +591,7 @@ int oplus_ac_get_property(struct power_supply *psy,
 			break;
 	}
 	if (chip->ac_online) {
-		charger_xlog_printk(CHG_LOG_CRTI, "chg_exist:%d, ac_online:%d\n",
+		pr_debug("chg_exist:%d, ac_online:%d\n",
 				chip->charger_exist, chip->ac_online);
 	}
 	return ret;
@@ -3832,7 +3832,7 @@ static void oplus_chg_set_charging_current(struct oplus_chg_chip *chip)
 		if (chip->dual_charger_support && chip->tbatt_normal_status == BATTERY_STATUS__NORMAL_PHASE6) {
 			charging_current = chip->limits.temp_warm_fastchg_current_ma_led_on;
 		}
-		charger_xlog_printk(CHG_LOG_CRTI,
+		charger_xlog_printk(CHG_LOG_FULL,
 				"[BATTERY]LED ON, charging current: %d\n", charging_current);
 	}
 	if (oplus_chg_restricted_enabled()) {
@@ -3954,7 +3954,7 @@ static int oplus_chg_apply_input_current_limit(struct oplus_chg_chip *chip,
 				current_limit = chip->limits.input_current_vooc_ma_normal;
 			}
 		}
-		chg_err("chg_ctrl_by_vooc,  \
+		charger_xlog_printk(CHG_LOG_CRTI, "chg_ctrl_by_vooc,  \
 				led_on = %d,\
 				calling_on = %d,\
 				current_limit[%d], \
@@ -5778,9 +5778,8 @@ void oplus_charger_detect_check(struct oplus_chg_chip *chip)
 			}
 			if (oplus_vooc_get_fastchg_to_normal() == true
 					|| oplus_vooc_get_fastchg_to_warm() == true) {
-				/*do nothing*/
-				charger_xlog_printk(CHG_LOG_CRTI,
-					"fast_to_normal or to_warm 2,don't turn on charge here\n");
+				charger_xlog_printk(CHG_LOG_FULL,
+					"VOOC handoff handled by the battery status check\n");
 				if (oplus_vooc_get_reset_adapter_st()) {
 					oplus_chg_unsuspend_charger();
 				}
@@ -5873,7 +5872,7 @@ bool oplus_check_afi_update_condition(void)
 	chgid = oplus_vooc_get_fast_chg_type();
 	chgsub_type = oplus_vooc_convert_fast_chg_type(chgid);
 	oplus_vooc_print_log();
-	chg_err(" fastchg status[%d %d %d %d %d] charger info[%d %d %d %d %d]\n",
+	chg_debug(" fastchg status[%d %d %d %d %d] charger info[%d %d %d %d %d]\n",
 		oplus_vooc_get_fast_chg_type(),
 		oplus_vooc_get_fastchg_to_normal(), oplus_vooc_get_fastchg_to_warm(),
 		chip->fastchg_to_ffc, chip->fastchg_ffc_status,
@@ -5885,10 +5884,10 @@ bool oplus_check_afi_update_condition(void)
 		}
 
 		if (CHARGER_SUBTYPE_FASTCHG_VOOC == chgsub_type) {	/* vooc */
-			chg_err(" true 1: vooc\n");
+			chg_debug(" true 1: vooc\n");
 			return true;
 		} else if (oplus_gauge_get_fast_chg_type() == 1 && chgsub_type == 2 && chgid ==1) {
-			chg_err(" true 2: vooc recv data:0x00\n");
+			chg_debug(" true 2: vooc recv data:0x00\n");
 			return true;
 		} else {
 			if (chgsub_type) {								/* svooc */
@@ -5897,7 +5896,7 @@ bool oplus_check_afi_update_condition(void)
 					|| oplus_vooc_get_fastchg_dummy_started())) {
 					if ((chip->fastchg_to_ffc == true && chip->fastchg_ffc_status)	/* ffc */
 						|| chip->batt_full) { 										/* full */
-						chg_err(" true 2: svooc\n");
+						chg_debug(" true 2: svooc\n");
 						return true;
 					} else {
 						return false;
@@ -5905,7 +5904,7 @@ bool oplus_check_afi_update_condition(void)
 				}
 				return false;
 			} else {										/* normal charger or unkown */
-				chg_err(" true 3: ormal charger or others unkown\n");
+				chg_debug(" true 3: normal charger or others unknown\n");
 				return true;
 			}
 		}
@@ -5972,10 +5971,10 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 		chip->batt_cc = oplus_gauge_get_batt_cc();
 		chip->batt_soh = oplus_gauge_get_batt_soh();
 		chip->batt_rm = oplus_gauge_get_remaining_capacity() * chip->vbatt_num;
-		printk(KERN_ERR "[%s] will call oplus_gauge_protect_check\n", __func__);
 	}
 
 	if (oplus_check_afi_update_condition()) {
+		pr_debug("%s: checking gauge protection\n", __func__);
 		oplus_gauge_protect_check();
 	}
 	if (chgr_dbg_vchg != 0) {
@@ -8078,7 +8077,7 @@ static void oplus_chg_qc_config(struct oplus_chg_chip *chip)
 	}
 	if (!chip->chg_ops->set_qc_config || !chip->chg_ops->get_charger_subtype)
 		return;
-	chg_err("chip->charger_type[%d], subtype[%d]\n",
+	chg_debug("chip->charger_type[%d], subtype[%d]\n",
 		chip->charger_type, chip->chg_ops->get_charger_subtype());
 
 	if (chip->charger_volt > CHG_VOLT_7500MV) {

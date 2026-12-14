@@ -1360,7 +1360,7 @@ void opchg_reply_mcu_data(struct oplus_vooc_chip *chip, int ret_info, int device
 			reply_counts = 3;
 		}
 	}
-	chg_err("reply_counts = %d,ret_info:%d\n", reply_counts, ret_info);
+	chg_debug("reply_counts = %d,ret_info:%d\n", reply_counts, ret_info);
 	if (chip->w_soc_temp_to_mcu == false) {
 	/* Since 8150R uses 3 bit fastchg FW, the following logic is to accomodate the response to 3 bit firmware
 	   ALLOW_DATA is for fastcharging with max current and LIMIT_CURRENT is to limit the current values.
@@ -1376,16 +1376,16 @@ void opchg_reply_mcu_data(struct oplus_vooc_chip *chip, int ret_info, int device
 		for (i = 1; i < reply_counts; i++) {
 			bit_val = (ret_info >> (reply_counts - i - 1)) & 0x01;
 			opchg_send_reply_bit(chip, bit_val);
-			chg_err("send_bit[%d] = %d\n", i, bit_val);
+			chg_debug("send_bit[%d] = %d\n", i, bit_val);
 		}
 		opchg_send_reply_bit(chip, device_type);
-		chg_err("i=%d, device_type = %d\n", i, device_type);
+		chg_debug("i=%d, device_type = %d\n", i, device_type);
 	} else {
 		chip->w_soc_temp_to_mcu = false;
 		for (i = 0; i < reply_counts; i++) {
 			bit_val = (ret_info >> (reply_counts - i - 1)) & 0x01;
 			opchg_send_reply_bit(chip, bit_val);
-			chg_err("send_bit[%d] = %d\n", i, bit_val);
+			chg_debug("send_bit[%d] = %d\n", i, bit_val);
 		}
 	}
 }
