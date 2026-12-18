@@ -1,3 +1,4 @@
+#ifndef CONFIG_KALLSYMS
 #include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/jump_label.h>
@@ -26,3 +27,4 @@ int sprint_symbol(char *buffer, unsigned long address)
 	return sprintf(buffer, "0x%lx", address);
 }
 EXPORT_SYMBOL_GPL(sprint_symbol);
+#endif
