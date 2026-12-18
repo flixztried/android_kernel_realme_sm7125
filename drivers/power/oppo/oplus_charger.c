@@ -8260,24 +8260,26 @@ static void oplus_chg_update_work(struct work_struct *work)
 		oplus_chg_check_tbatt_normal_status(chip);
 		oplus_chg_check_status_full(chip);
 		oplus_chg_battery_notify_check(chip);
-		oplus_chg_pd_config(chip);
-		pd_ma = oplus_chg_get_pd_icl_ma();
-		if (oplus_vooc_get_allow_reading()) {
-			if (restrict_changed)
-				oplus_chg_set_charging_current(chip);
-			if (restrict_changed ||
-			    ((pd_ma >= 0 || chip->applied_pd_icl_ma >= 0) &&
-			     (pd_ma != chip->applied_pd_icl_ma ||
-			      chip->charger_type != chip->applied_pd_charger_type)))
-				oplus_chg_apply_input_current_limit(chip, pd_ma);
-			if (restrict_changed)
-				oplus_chg_notify_charger_psys(chip);
-			last_restricted = restricted;
-			last_restrict_ma = restrict_ma;
+		if (ktime_get_boottime_ns() >= 30ULL * NSEC_PER_SEC) {
+			oplus_chg_pd_config(chip);
+			pd_ma = oplus_chg_get_pd_icl_ma();
+			if (oplus_vooc_get_allow_reading()) {
+				if (restrict_changed)
+					oplus_chg_set_charging_current(chip);
+				if (restrict_changed ||
+				    ((pd_ma >= 0 || chip->applied_pd_icl_ma >= 0) &&
+				     (pd_ma != chip->applied_pd_icl_ma ||
+				      chip->charger_type != chip->applied_pd_charger_type)))
+					oplus_chg_apply_input_current_limit(chip, pd_ma);
+				if (restrict_changed)
+					oplus_chg_notify_charger_psys(chip);
+				last_restricted = restricted;
+				last_restrict_ma = restrict_ma;
+			}
+			oplus_chg_get_chargerid_voltage(chip);
+			oplus_chg_fast_switch_check(chip);
+			oplus_chg_chargerid_switch_check(chip);
 		}
-		oplus_chg_get_chargerid_voltage(chip);
-		oplus_chg_fast_switch_check(chip);
-		oplus_chg_chargerid_switch_check(chip);
 	} else {
 		chip->applied_pd_icl_ma = -ENODATA;
 		last_restricted = restricted;
