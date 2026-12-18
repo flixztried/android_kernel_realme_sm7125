@@ -924,6 +924,10 @@ int oplus_battery_get_property(struct power_supply *psy,
 			val->intval = chip->limits.temp_normal_vfloat_mv * (chip->vbatt_num == 2 ? 2 : 1) * 1000;
 			break;
 		case POWER_SUPPLY_PROP_CURRENT_NOW:
+			if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC) {
+				val->intval = chip->icharging;
+				break;
+			}
 			if (oplus_vooc_get_fastchg_started() == true) {
 				chip->icharging = oplus_gauge_get_prev_batt_current();
 			} else {
@@ -932,6 +936,10 @@ int oplus_battery_get_property(struct power_supply *psy,
 			val->intval = chip->icharging;
 			break;
 		case POWER_SUPPLY_PROP_TEMP:
+			if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC) {
+				val->intval = chip->temperature - chip->offset_temp;
+				break;
+			}
 			if (oplus_vooc_get_fastchg_started() == true) {
 				val->intval = oplus_gauge_get_prev_batt_temperature() - chip->offset_temp;
 			} else {
@@ -8279,6 +8287,9 @@ static void oplus_chg_update_work(struct work_struct *work)
 			oplus_chg_get_chargerid_voltage(chip);
 			oplus_chg_fast_switch_check(chip);
 			oplus_chg_chargerid_switch_check(chip);
+			oplus_chg_qc_config(chip);
+			oplus_chg_pdqc_to_normal(chip);
+			oplus_chg_ibatt_check_and_set(chip);
 		}
 	} else {
 		chip->applied_pd_icl_ma = -ENODATA;
@@ -8300,9 +8311,6 @@ static void oplus_chg_update_work(struct work_struct *work)
 		}
 	}
 	oplus_chg_dual_charger_config(chip);
-	oplus_chg_qc_config(chip);
-	oplus_chg_pdqc_to_normal(chip);
-	oplus_chg_ibatt_check_and_set(chip);
 	/* oplus_chg_short_c_battery_check(chip); */
 	wake_up_process(chip->shortc_thread);
 	oplus_chg_battery_update_status(chip);
