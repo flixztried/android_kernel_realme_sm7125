@@ -1677,7 +1677,7 @@ void fw_update_thread(struct work_struct *work)
 		struct oplus_vooc_chip, fw_update_work);
 	const struct firmware *fw = NULL;
 	int ret = 1;
-	int retry = 5;
+	int retry = 1;
 	char version[10];
 
 	if(chip->vooc_fw_update_newmethod) {
@@ -1686,7 +1686,7 @@ void fw_update_thread(struct work_struct *work)
 			return;
 		}
 		 do {
-			ret = request_firmware_select(&fw, chip->fw_path, chip->dev);
+			ret = request_firmware_direct(&fw, chip->fw_path, chip->dev);
 			if (!ret) {
 				break;
 			}
