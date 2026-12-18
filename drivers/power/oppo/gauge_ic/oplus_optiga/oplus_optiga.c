@@ -329,9 +329,9 @@ int oplus_optiga_auth(void)
 		return 0;
 	}
 	reinit_completion(&g_oplus_optiga_chip->is_complete);
-	schedule_delayed_work_on(7, &g_oplus_optiga_chip->auth_work, 0);
+	schedule_delayed_work(&g_oplus_optiga_chip->auth_work, 0);
 	if (!wait_for_completion_timeout(&g_oplus_optiga_chip->is_complete,
-			msecs_to_jiffies(5000 * g_oplus_optiga_chip->try_count))) {
+			msecs_to_jiffies(200))) {
 		chg_err("time out!\n");
 	}
 	return g_oplus_optiga_chip->hmac_status.authenticate_result;

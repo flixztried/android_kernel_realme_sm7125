@@ -645,7 +645,7 @@ static void zy0603_afi_update_work(struct work_struct *work)
 		goto error_occured;
 	}
 error_occured:
-	msleep(10000);
+	msleep(50);
 	if (oplus_check_afi_update_condition()) {
 		printk(KERN_ERR "[%s] zy0603_afi_param_update [%d, %d]\n", __func__, oplus_vooc_get_fastchg_started(), oplus_vooc_get_allow_reading());
 		if (oplus_vooc_get_allow_reading()) {
