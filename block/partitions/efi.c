@@ -735,6 +735,13 @@ int efi_partition(struct parsed_partitions *state)
 			info->volname[label_count] = c;
 			label_count++;
 		}
+		if (!strncmp(info->volname, "opporeserve", 11)) {
+			memmove(info->volname + 12, info->volname + 11, sizeof(info->volname) - 12);
+			memcpy(info->volname, "oplusreserve", 12);
+			info->volname[sizeof(info->volname) - 1] = 0;
+		} else if (!strcmp(info->volname, "oppo_custom")) {
+			strcpy(info->volname, "oplus_custom");
+		}
 		state->parts[i + 1].has_info = true;
 	}
 	kfree(ptes);
