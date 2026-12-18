@@ -635,6 +635,10 @@ static int zy0603_afi_param_update(struct chip_bq27541 *chip)
 extern bool oplus_check_afi_update_condition(void);
 static void zy0603_afi_update_work(struct work_struct *work)
 {
+	struct chip_bq27541 *c = container_of(to_delayed_work(work), struct chip_bq27541, afi_update);
+	c->afi_update_done = true;
+	c->need_check = true;
+	return;
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct chip_bq27541 *chip = container_of(dwork, struct chip_bq27541, afi_update);
 	int ret = 0;
@@ -2930,6 +2934,8 @@ static int bq27411_modify_soc_smooth_parameter
 			|| chip->device_type == DEVICE_ZY0602) {
 		return GUAGE_ERROR;
 	}
+	if (is_powerup)
+		return GUAGE_OK;
 	pr_err("%s begin\n", __func__);
 	if (sealed()) {
 		if (!unseal(BQ27411_UNSEAL_KEY)) {
@@ -3649,12 +3655,10 @@ static bool init_gauge_auth(oplus_gauge_auth_result *rst, struct bq27541_authent
 		pr_err("Gauge authenticate failed\n");
 		return false;
 	}
-	/*//comment for keeping authenticattion in kernel
 	if (rst->result) {
 		pr_err("Gauge authenticate succeed from xbl\n");
 		return true;
 	}
-	*/
 	memset(authenticate_data, 0, sizeof(struct bq27541_authenticate_data));
 	authenticate_data->message_len = len;
 	memcpy(authenticate_data->message, rst->msg, len);

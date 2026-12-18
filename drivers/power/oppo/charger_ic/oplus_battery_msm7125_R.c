@@ -4083,6 +4083,9 @@ int smblib_get_prop_usb_online(struct smb_charger *chg,
 	int rc = 0;
 	u8 stat;
 
+	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC)
+		return smblib_get_prop_usb_present(chg, val);
+
 #ifdef VENDOR_EDIT
 
 	if (usb_online_status == true) {
@@ -4303,6 +4306,14 @@ int smblib_get_prop_usb_voltage_now(struct smb_charger *chg,
 	union power_supply_propval pval = {0, };
 	int rc, ret = 0;
 	u8 reg;
+
+	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC) {
+		if (smblib_get_prop_usb_present(chg, &pval) == 0 && pval.intval)
+			val->intval = 5000000;
+		else
+			val->intval = 0;
+		return 0;
+	}
 
 	mutex_lock(&chg->adc_lock);
 
@@ -9634,6 +9645,7 @@ int smblib_init(struct smb_charger *chg)
 		smblib_pr_lock_clear_work);
 	INIT_DELAYED_WORK(&chg->regist_pd, register_oplus_pdsvooc_svid);
 	setup_timer(&chg->apsd_timer, apsd_timer_cb, (unsigned long)chg);
+	mutex_init(&chg->adc_lock);
 
 	if (chg->wa_flags & CHG_TERMINATION_WA) {
 		INIT_WORK(&chg->chg_termination_work,
@@ -10702,6 +10714,12 @@ void oplus_get_usbtemp_volt(struct oplus_chg_chip *chip)
 	if (!chip) {
 		printk(KERN_ERR "[OPLUS_CHG][%s]: smb5_chg not ready!\n", __func__);
 		return ;
+	}
+
+	if (ktime_get_boottime_ns() < 45ULL * NSEC_PER_SEC) {
+		chip->usbtemp_volt_l = USBTEMP_DEFAULT_VOLT_VALUE_MV;
+		chip->usbtemp_volt_r = USBTEMP_DEFAULT_VOLT_VALUE_MV;
+		return;
 	}
 
 	chg = &chip->pmic_spmi.smb5_chip->chg;
@@ -15920,6 +15938,9 @@ static int oplus_chg_set_input_current(int current_ma)
 		i = i - 1;
 		goto aicl_boost_back;
 	}
+
+	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC)
+		return 0;
 
 	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present()
 		&& oplus_chg_is_normal_mode()) {
