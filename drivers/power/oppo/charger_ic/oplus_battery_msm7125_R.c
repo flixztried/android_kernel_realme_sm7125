@@ -96,7 +96,7 @@ void oplus_set_usb_status(int status);
 void oplus_clear_usb_status(int status);
 int oplus_get_usb_status(void);
 int oplus_tbatt_power_off_task_init(struct oplus_chg_chip *chip);
-static void oplus_set_otg_switch_status(bool value);
+static int oplus_set_otg_switch_status(bool value);
 static void oplus_chg_monitor_work(struct work_struct *work);
 static void oplus_hvdcp_disable_work(struct work_struct *work);
 static void typec_disable_cmd_work(struct work_struct *work);
@@ -5386,15 +5386,18 @@ static void smblib_typec_irq_config(struct smb_charger *chg, bool en)
 int smblib_set_prop_typec_power_role(struct smb_charger *chg,
 	const union power_supply_propval *val)
 {
+	const union power_supply_propval sink = { .intval = POWER_SUPPLY_TYPEC_PR_SINK };
 	int rc = 0;
 	u8 power_role;
 	enum power_supply_typec_mode typec_mode;
 	bool snk_attached = false, src_attached = false, is_pr_lock = false;
 
-#ifdef VENDOR_EDIT
-	return rc;
-#endif
-
+	/* USB-PD must be able to lock and swap roles while connected. Its
+	 * request to return to DRP restores the user's idle port policy.
+	 */
+	if (val->intval == POWER_SUPPLY_TYPEC_PR_DUAL &&
+	    !oplus_get_otg_switch_status())
+		val = &sink;
 
 	if (chg->connector_type == POWER_SUPPLY_CONNECTOR_MICRO_USB) {
 		return 0;
@@ -8407,6 +8410,7 @@ int smblib_get_prop_pr_swap_in_progress(struct smb_charger *chg,
 int smblib_set_prop_pr_swap_in_progress(struct smb_charger *chg,
 	const union power_supply_propval *val)
 {
+	bool was_swapping = chg->pr_swap_in_progress;
 	int rc;
 	u8 stat = 0, orientation;
 
@@ -8468,20 +8472,14 @@ int smblib_set_prop_pr_swap_in_progress(struct smb_charger *chg,
 			return rc;
 		}
 
-#ifndef VENDOR_EDIT
-		/* enable DRP */
-		rc = smblib_masked_write(chg, TYPE_C_MODE_CFG_REG,
-				TYPEC_POWER_ROLE_CMD_MASK, 0);
+		/* Release the temporary role lock after a negotiated swap. */
+		if (was_swapping) {
+			union power_supply_propval idle = {
+				.intval = POWER_SUPPLY_TYPEC_PR_DUAL,
+			};
 
-		if (rc < 0) {
-			smblib_err(chg, "Couldn't enable DRP rc=%d\n", rc);
-			return rc;
+			return smblib_set_prop_typec_power_role(chg, &idle);
 		}
-
-		chg->power_role = POWER_SUPPLY_TYPEC_PR_DUAL;
-		smblib_dbg(chg, PR_MISC, "restore power role: %d\n",
-			chg->power_role);
-#endif
 	}
 
 	return 0;
@@ -9294,8 +9292,9 @@ int smblib_force_dr_mode(struct smb_charger *chg, int mode)
 
 	case DUAL_ROLE_PROP_MODE_NONE:
 		rc = smblib_masked_write(chg, TYPE_C_MODE_CFG_REG,
-				TYPEC_POWER_ROLE_CMD_MASK | EN_TRY_SNK_BIT,
-				EN_TRY_SNK_BIT);
+				TYPEC_POWER_ROLE_CMD_MASK | TYPEC_TRY_MODE_MASK,
+				oplus_get_otg_switch_status() ?
+				EN_TRY_SNK_BIT : EN_SNK_ONLY_BIT);
 
 		if (rc < 0) {
 			smblib_err(chg, "Couldn't enable try.snk, rc=%d\n", rc);
@@ -11831,7 +11830,8 @@ bool oplus_get_otg_switch_status(void)
 		return false;
 	}
 
-	return chip->otg_switch;
+	/* Report the requested policy even if VBUS delays applying it. */
+	return READ_ONCE(chip->ui_otg_switch);
 }
 
 static int oplus_get_otg_online_status(void)
@@ -11885,60 +11885,43 @@ static int oplus_get_otg_online_status(void)
 	return online;
 }
 
-static void oplus_set_otg_switch_status(bool value)
+static int oplus_set_otg_switch_status(bool value)
 {
 	int rc;
 	u8 stat;
-	bool vbus_rising;
-	struct smb_charger *chg = NULL;
+	struct smb_charger *chg;
 
-	if (!g_oplus_chip) {
-		chg_err("fail to init oplus_chip\n");
-		return;
-	}
+	if (!g_oplus_chip || !g_oplus_chip->pmic_spmi.smb5_chip)
+		return -ENODEV;
 
-	g_oplus_chip->ui_otg_switch = value;
 	chg = &g_oplus_chip->pmic_spmi.smb5_chip->chg;
-
 	rc = smblib_read(chg, USBIN_BASE + INT_RT_STS_OFFSET, &stat);
+	if (rc < 0)
+		return rc;
 
-	if (rc < 0) {
-		chg_err("fail to real pmic register\n");
-		return;
+	/* Leave both ends of a PD contract to the policy engine. A power
+	 * role swap must be negotiated without disconnecting the data link.
+	 * On detach, the idle role is derived from ui_otg_switch.
+	 */
+	if ((stat & USBIN_PLUGIN_RT_STS_BIT) || chg->pd_active ||
+	    chg->pr_swap_in_progress) {
+		WRITE_ONCE(g_oplus_chip->ui_otg_switch, value);
+		return 0;
 	}
 
-	vbus_rising = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
+	/* Try.SNK prefers charging from a dual-role laptop while retaining
+	 * source mode for a flash drive or other sink-only accessory.
+	 */
+	rc = smblib_masked_write(chg, TYPE_C_MODE_CFG_REG,
+			TYPEC_POWER_ROLE_CMD_MASK | TYPEC_TRY_MODE_MASK,
+			value ? EN_TRY_SNK_BIT : EN_SNK_ONLY_BIT);
+	if (rc < 0)
+		return rc;
 
-	if (vbus_rising == true) {
-		chg_debug("vbus_rising, stat 0x1544 = 0x%x, otg_switch = %d, otg_online = %d, ui_otg_switch = %d\n",
-			stat, g_oplus_chip->otg_switch, g_oplus_chip->otg_online,
-			g_oplus_chip->ui_otg_switch);
-		return;
-	}
-
+	chg->power_role = value ? POWER_SUPPLY_TYPEC_PR_DUAL : POWER_SUPPLY_TYPEC_PR_SINK;
 	g_oplus_chip->otg_switch = value;
-
-	if (g_oplus_chip->otg_switch == true)
-		rc = smblib_masked_write(chg, TYPE_C_MODE_CFG_REG,
-				TYPEC_POWER_ROLE_CMD_MASK | TYPEC_TRY_MODE_MASK, 0);
-
-	else
-		rc = smblib_masked_write(chg, TYPE_C_MODE_CFG_REG,
-				TYPEC_POWER_ROLE_CMD_MASK | TYPEC_TRY_MODE_MASK, EN_SNK_ONLY_BIT);
-
-	if (rc < 0) {
-		chg_err("fail to write pmic register\n");
-	}
-
-	rc = smblib_read(chg, TYPE_C_MODE_CFG_REG, &stat);
-
-	if (rc < 0) {
-		chg_err("fail to real pmic register\n");
-	}
-
-	chg_debug("stat 0x1544 = 0x%x, otg_switch = %d, otg_online = %d, ui_otg_switch=%d\n",
-		stat, g_oplus_chip->otg_switch, g_oplus_chip->otg_online,
-		g_oplus_chip->ui_otg_switch);
+	WRITE_ONCE(g_oplus_chip->ui_otg_switch, value);
+	return 0;
 }
 #endif /* VENDOR_EDIT */
 
@@ -12382,7 +12365,7 @@ static int smb5_usb_set_prop(struct power_supply *psy,
 #ifdef VENDOR_EDIT
 
 	case POWER_SUPPLY_PROP_OTG_SWITCH:
-		oplus_set_otg_switch_status(!!val->intval);
+		rc = oplus_set_otg_switch_status(!!val->intval);
 		break;
 #endif
 
