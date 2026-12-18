@@ -4304,6 +4304,14 @@ int smblib_get_prop_usb_voltage_now(struct smb_charger *chg,
 	int rc, ret = 0;
 	u8 reg;
 
+	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC) {
+		if (smblib_get_prop_usb_present(chg, &pval) == 0 && pval.intval)
+			val->intval = 5000000;
+		else
+			val->intval = 0;
+		return 0;
+	}
+
 	mutex_lock(&chg->adc_lock);
 
 	if (chg->wa_flags & USBIN_ADC_WA) {
