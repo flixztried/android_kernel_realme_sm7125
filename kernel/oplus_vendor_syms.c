@@ -2,6 +2,7 @@
 #include <linux/slab.h>
 #include <linux/jump_label.h>
 #include <linux/percpu.h>
+#include <asm/arch_timer.h>
 
 int kmalloc_debug_enable;
 EXPORT_SYMBOL(kmalloc_debug_enable);
@@ -17,5 +18,5 @@ EXPORT_SYMBOL(register_oplus_wfd_wlan_ops);
 DEFINE_STATIC_KEY_FALSE(arch_timer_read_ool_enabled);
 EXPORT_SYMBOL_GPL(arch_timer_read_ool_enabled);
 
-DEFINE_PER_CPU(const void *, timer_unstable_counter_workaround);
+DEFINE_PER_CPU(const struct arch_timer_erratum_workaround *, timer_unstable_counter_workaround);
 EXPORT_SYMBOL_GPL(timer_unstable_counter_workaround);
