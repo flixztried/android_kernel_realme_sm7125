@@ -20,3 +20,9 @@ EXPORT_SYMBOL_GPL(arch_timer_read_ool_enabled);
 
 DEFINE_PER_CPU(const struct arch_timer_erratum_workaround *, timer_unstable_counter_workaround);
 EXPORT_SYMBOL_GPL(timer_unstable_counter_workaround);
+
+int sprint_symbol(char *buffer, unsigned long address)
+{
+	return sprintf(buffer, "0x%lx", address);
+}
+EXPORT_SYMBOL_GPL(sprint_symbol);
