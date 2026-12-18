@@ -4083,6 +4083,9 @@ int smblib_get_prop_usb_online(struct smb_charger *chg,
 	int rc = 0;
 	u8 stat;
 
+	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC)
+		return smblib_get_prop_usb_present(chg, val);
+
 #ifdef VENDOR_EDIT
 
 	if (usb_online_status == true) {
@@ -15928,6 +15931,9 @@ static int oplus_chg_set_input_current(int current_ma)
 		i = i - 1;
 		goto aicl_boost_back;
 	}
+
+	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC)
+		return 0;
 
 	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present()
 		&& oplus_chg_is_normal_mode()) {
