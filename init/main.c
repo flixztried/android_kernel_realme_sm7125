@@ -2,7 +2,6 @@
 #include <linux/workqueue.h>
 #include <linux/reboot.h>
 static void auto_reboot_fn(struct work_struct *w) { kernel_restart("bootloader"); }
-static DECLARE_DELAYED_WORK(auto_reboot_work, auto_reboot_fn);
 void stage_bar(unsigned int row, unsigned int color) { void __iomem *fb = early_ioremap(0x9c000000 + row * 0x10000, 0x10000); if (fb) { int i; for (i = 0; i < 0x4000; i++) writel(color, fb + i * 4); early_iounmap(fb, 0x10000); } }
 EXPORT_SYMBOL(stage_bar);
 /*
@@ -764,7 +763,6 @@ asmlinkage __visible void __init start_kernel(void)
 	}
 
 	/* Do the rest non-__init'ed, we're now alive */
-	schedule_delayed_work(&auto_reboot_work, msecs_to_jiffies(240000));
 	rest_init();
 
 	prevent_tail_call_optimization();
