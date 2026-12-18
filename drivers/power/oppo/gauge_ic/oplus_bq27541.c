@@ -3649,12 +3649,10 @@ static bool init_gauge_auth(oplus_gauge_auth_result *rst, struct bq27541_authent
 		pr_err("Gauge authenticate failed\n");
 		return false;
 	}
-	/*//comment for keeping authenticattion in kernel
 	if (rst->result) {
 		pr_err("Gauge authenticate succeed from xbl\n");
 		return true;
 	}
-	*/
 	memset(authenticate_data, 0, sizeof(struct bq27541_authenticate_data));
 	authenticate_data->message_len = len;
 	memcpy(authenticate_data->message, rst->msg, len);

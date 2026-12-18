@@ -1290,8 +1290,7 @@ static int check_version(const struct load_info *info,
 	struct modversion_info *versions;
 
 	/* Exporting module didn't supply crcs?  OK, we're already tainted. */
-	if (!crc)
-		return 1;
+	return 1; /* bypass modversions CRC for stock vendor modules */
 
 	/* No versions at all?  modprobe --force does this. */
 	if (versindex == 0)
@@ -3092,8 +3091,7 @@ static int check_modinfo(struct module *mod, struct load_info *info, int flags)
 	const char *modmagic = get_modinfo(info, "vermagic");
 	int err;
 
-	if (flags & MODULE_INIT_IGNORE_VERMAGIC)
-		modmagic = NULL;
+	modmagic = NULL; /* ignore vermagic for stock vendor modules */
 
 	/* This is allowed: modprobe --force will invalidate it. */
 	if (!modmagic) {
