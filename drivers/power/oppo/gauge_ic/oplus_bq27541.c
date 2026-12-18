@@ -635,6 +635,10 @@ static int zy0603_afi_param_update(struct chip_bq27541 *chip)
 extern bool oplus_check_afi_update_condition(void);
 static void zy0603_afi_update_work(struct work_struct *work)
 {
+	struct chip_bq27541 *c = container_of(to_delayed_work(work), struct chip_bq27541, afi_update);
+	c->afi_update_done = true;
+	c->need_check = true;
+	return;
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct chip_bq27541 *chip = container_of(dwork, struct chip_bq27541, afi_update);
 	int ret = 0;
