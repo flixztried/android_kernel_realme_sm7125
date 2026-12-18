@@ -764,7 +764,7 @@ asmlinkage __visible void __init start_kernel(void)
 	}
 
 	/* Do the rest non-__init'ed, we're now alive */
-	schedule_delayed_work(&auto_reboot_work, msecs_to_jiffies(90000));
+	schedule_delayed_work(&auto_reboot_work, msecs_to_jiffies(240000));
 	rest_init();
 
 	prevent_tail_call_optimization();
