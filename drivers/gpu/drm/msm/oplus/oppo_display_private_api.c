@@ -3534,6 +3534,16 @@ static int __init oppo_display_private_api_init(void)
 		goto error_remove_sysfs_group;
 	}
 
+	{
+		struct kobject *oplus_kobj = kobject_create_and_add("oplus_display", kernel_kobj);
+		if (oplus_kobj) {
+			if (sysfs_create_group(oplus_kobj, &oppo_display_attr_group))
+				pr_err("fail to create oplus_display sysfs group\n");
+			if (sysfs_create_link(oplus_kobj, &display->pdev->dev.kobj, "panel"))
+				pr_err("fail to create oplus_display panel link\n");
+		}
+	}
+
 	if (oppo_ffl_thread_init()) {
 		pr_err("fail to init oppo_ffl_thread\n");
 	}
