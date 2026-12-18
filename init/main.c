@@ -1,3 +1,10 @@
+#include <linux/io.h>
+#include <linux/workqueue.h>
+#include <linux/reboot.h>
+static void auto_reboot_fn(struct work_struct *w) { kernel_restart("bootloader"); }
+static DECLARE_DELAYED_WORK(auto_reboot_work, auto_reboot_fn);
+void stage_bar(unsigned int row, unsigned int color) { void __iomem *fb = early_ioremap(0x9c000000 + row * 0x10000, 0x10000); if (fb) { int i; for (i = 0; i < 0x4000; i++) writel(color, fb + i * 4); early_iounmap(fb, 0x10000); } }
+EXPORT_SYMBOL(stage_bar);
 /*
  *  linux/init/main.c
  *
@@ -682,6 +689,7 @@ asmlinkage __visible void __init start_kernel(void)
 	 * this. But we do want output early, in case something goes wrong.
 	 */
 	console_init();
+	stage_bar(0, 0xffff0000);
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
@@ -711,6 +719,7 @@ asmlinkage __visible void __init start_kernel(void)
 	if (late_time_init)
 		late_time_init();
 	calibrate_delay();
+	stage_bar(1, 0xffffff00);
 
 	arch_cpu_finalize_init();
 
@@ -736,6 +745,7 @@ asmlinkage __visible void __init start_kernel(void)
 	nsfs_init();
 	cpuset_init();
 	cgroup_init();
+	stage_bar(2, 0xff00ff00);
 	taskstats_init_early();
 	delayacct_init();
 
@@ -754,6 +764,7 @@ asmlinkage __visible void __init start_kernel(void)
 	}
 
 	/* Do the rest non-__init'ed, we're now alive */
+	schedule_delayed_work(&auto_reboot_work, msecs_to_jiffies(90000));
 	rest_init();
 
 	prevent_tail_call_optimization();
@@ -1068,7 +1079,7 @@ static int __ref kernel_init(void *unused)
 	/* need to finish all async __init code before freeing the memory */
 	async_synchronize_full();
 	ftrace_free_init_mem();
-	free_initmem();
+	/* keep early_ioremap alive */
 	mark_readonly();
 	system_state = SYSTEM_RUNNING;
 	numa_default_policy();
@@ -1157,6 +1168,7 @@ static noinline void __init kernel_init_freeable(void)
 	page_ext_init();
 
 	do_basic_setup();
+	stage_bar(3, 0xff00ffff);
 
 //#ifdef OPLUS_FEATURE_PHOENIX
 	// Kun.Hu@TECH.BSP.Stability.PHOENIX_PROJECT 2019/06/11, Add for phoenix project
@@ -1181,6 +1193,7 @@ static noinline void __init kernel_init_freeable(void)
 		ramdisk_execute_command = NULL;
 		prepare_namespace();
 	}
+	stage_bar(4, 0xffff00ff);
 	launch_early_services();
 
 	/*
