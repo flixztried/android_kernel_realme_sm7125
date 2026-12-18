@@ -10716,6 +10716,12 @@ void oplus_get_usbtemp_volt(struct oplus_chg_chip *chip)
 		return ;
 	}
 
+	if (ktime_get_boottime_ns() < 45ULL * NSEC_PER_SEC) {
+		chip->usbtemp_volt_l = USBTEMP_DEFAULT_VOLT_VALUE_MV;
+		chip->usbtemp_volt_r = USBTEMP_DEFAULT_VOLT_VALUE_MV;
+		return;
+	}
+
 	chg = &chip->pmic_spmi.smb5_chip->chg;
 
 	if (IS_ERR_OR_NULL(chg->iio.usbtemp_v_chan)) {
