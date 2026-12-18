@@ -224,6 +224,11 @@ void set_oppo_display_power_status(enum oppo_display_power_status power_status)
 		 * is no longer suspended and bail out quickly.
 		 */
 		cancel_work(&oppo_aod_tp_work);
+		if (power_status == OPPO_DISPLAY_POWER_ON) {
+			extern void touchpanel_exit_aod(void);
+			static DECLARE_WORK(oppo_aod_tp_exit_work, (work_func_t)touchpanel_exit_aod);
+			schedule_work(&oppo_aod_tp_exit_work);
+		}
 	}
 #endif
 }

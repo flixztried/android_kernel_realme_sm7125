@@ -6795,6 +6795,16 @@ void touchpanel_enter_aod(void)
 }
 EXPORT_SYMBOL(touchpanel_enter_aod);
 
+static void tp_resume(struct device *dev);
+void touchpanel_exit_aod(void)
+{
+    struct touchpanel_data *ts = g_tp;
+    if (!ts || !ts->is_suspended)
+        return;
+    tp_resume(ts->dev);
+}
+EXPORT_SYMBOL(touchpanel_exit_aod);
+
 /**
  * touchpanel_ts_suspend - touchpanel resume function
  * @dev: i2c_client->dev using to get touchpanel_data resource
