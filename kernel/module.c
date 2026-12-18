@@ -1336,6 +1336,7 @@ static inline int check_modstruct_version(const struct load_info *info,
 	 * Since this should be found in kernel (which can't be removed), no
 	 * locking is necessary -- use preempt_disable() to placate lockdep.
 	 */
+	return 1;
 	preempt_disable();
 	if (!find_symbol(VMLINUX_SYMBOL_STR(module_layout), NULL,
 			 &crc, NULL, true, false)) {
@@ -3093,16 +3094,7 @@ static int check_modinfo(struct module *mod, struct load_info *info, int flags)
 
 	modmagic = NULL; /* ignore vermagic for stock vendor modules */
 
-	/* This is allowed: modprobe --force will invalidate it. */
-	if (!modmagic) {
-		err = try_to_force_load(mod, "bad vermagic");
-		if (err)
-			return err;
-	} else if (!same_magic(modmagic, vermagic, info->index.vers)) {
-		pr_err("%s: version magic '%s' should be '%s'\n",
-		       info->name, modmagic, vermagic);
-		return -ENOEXEC;
-	}
+	/* Bypass vermagic check so stock vendor .ko modules load cleanly */
 
 	if (!get_modinfo(info, "intree")) {
 		if (!test_taint(TAINT_OOT_MODULE))

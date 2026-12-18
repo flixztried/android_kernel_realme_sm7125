@@ -2930,6 +2930,8 @@ static int bq27411_modify_soc_smooth_parameter
 			|| chip->device_type == DEVICE_ZY0602) {
 		return GUAGE_ERROR;
 	}
+	if (is_powerup)
+		return GUAGE_OK;
 	pr_err("%s begin\n", __func__);
 	if (sealed()) {
 		if (!unseal(BQ27411_UNSEAL_KEY)) {
