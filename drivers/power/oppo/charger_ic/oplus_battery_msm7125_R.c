@@ -9645,6 +9645,7 @@ int smblib_init(struct smb_charger *chg)
 		smblib_pr_lock_clear_work);
 	INIT_DELAYED_WORK(&chg->regist_pd, register_oplus_pdsvooc_svid);
 	setup_timer(&chg->apsd_timer, apsd_timer_cb, (unsigned long)chg);
+	mutex_init(&chg->adc_lock);
 
 	if (chg->wa_flags & CHG_TERMINATION_WA) {
 		INIT_WORK(&chg->chg_termination_work,
