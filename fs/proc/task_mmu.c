@@ -18,6 +18,9 @@
 #include <linux/page_idle.h>
 #include <linux/shmem_fs.h>
 #include <linux/uaccess.h>
+#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)
+#include <linux/susfs_def.h>
+#endif
 #include <linux/mm_inline.h>
 #include <linux/ctype.h>
 
@@ -350,6 +353,10 @@ show_map_vma(struct seq_file *m, struct vm_area_struct *vma, int is_pid)
 {
 	struct mm_struct *mm = vma->vm_mm;
 	struct file *file = vma->vm_file;
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	if (file && SUSFS_IS_INODE_SUS_MAP(file_inode(file)))
+		return;
+#endif
 	vm_flags_t flags = vma->vm_flags;
 	unsigned long ino = 0;
 	unsigned long long pgoff = 0;
@@ -856,6 +863,10 @@ static int show_smap(struct seq_file *m, void *v, int is_pid)
 			smaps_walk.pte_hole = smaps_pte_hole;
 		}
 	}
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	if (!rollup_mode && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
+		return 0;
 #endif
 	/* mmap_sem is held in m_start */
 	walk_page_vma(vma, &smaps_walk);

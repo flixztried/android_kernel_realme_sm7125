@@ -272,17 +272,34 @@ static DEFINE_MUTEX(reboot_mutex);
 /*
  * Reboot system call: for obvious reasons only root may call it,
  * and even root needs to set up some magic numbers in the registers
- * so that some mistake won't make this reboot the whole machine.
+ * so that some mistake won't make this re	boot the whole machine.
  * You can also set the meaning of the ctrl-alt-del-key here.
  *
  * reboot doesn't sync: do that yourself before calling this.
  */
+#ifdef CONFIG_KSU_SUSFS
+#include <linux/susfs.h>
+#include <linux/susfs_ksu.h>
+#endif
+
 SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
 		void __user *, arg)
 {
 	struct pid_namespace *pid_ns = task_active_pid_ns(current);
 	char buffer[256];
 	int ret = 0;
+#ifdef CONFIG_KSU_SUSFS
+	if (system_state == SYSTEM_RUNNING &&
+	    (u32)magic1 == SUSFS_KSU_INSTALL_MAGIC1) {
+		if ((u32)magic2 == SUSFS_MAGIC &&
+		    cmd == CMD_SUSFS_SET_PRIORITY_UID_FILTER) {
+			if (!uid_eq(current_uid(), GLOBAL_ROOT_UID))
+				return -EPERM;
+			return susfs_set_priority_uid_filter(arg);
+		}
+		return ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+	}
+#endif
 
 	/* We only trust the superuser with rebooting the system. */
 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))

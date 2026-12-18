@@ -390,7 +390,10 @@ static const char * const fw_path[] = {
 	"/lib/firmware/updates/" UTS_RELEASE,
 	"/lib/firmware/updates",
 	"/lib/firmware/" UTS_RELEASE,
-	"/lib/firmware"
+	"/lib/firmware",
+	"/odm/firmware",
+	"/vendor/firmware",
+	"/vendor/firmware_mnt/image"
 };
 
 /*
@@ -414,13 +417,9 @@ static int fw_get_filesystem_firmware(struct device *device,
 	enum kernel_read_file_id id = READING_FIRMWARE;
 	size_t msize = INT_MAX;
 
-#ifdef VENDOR_EDIT
-	//Wanghao@Bsp.Group.Tp,2018-02-13, Add to avoid direct pass encrypt tp firmware to driver
-	if(opt_flags & FW_OPT_COMPARE) {
-		pr_err("%s opt_flags get FW_OPT_COMPARE!\n", __func__);
-		return rc;
-	}
-#endif/*VENDOR_EDIT*/
+
+
+
 
 	/* Already populated data member means we're loading into a buffer */
 	if (buf->data) {
@@ -458,6 +457,16 @@ static int fw_get_filesystem_firmware(struct device *device,
 		}
 		dev_dbg(device, "direct-loading %s\n", buf->fw_id);
 		buf->size = size;
+		if ((opt_flags & FW_OPT_COMPARE) && size > 0x50 &&
+		    !memcmp(buf->data, "FwUpI", 5)) {
+			u32 payload_len = le32_to_cpup((__le32 *)((u8 *)buf->data + 0x0c));
+			if (payload_len > 0 && (loff_t)(0x50 + payload_len) <= size) {
+				memmove(buf->data, (u8 *)buf->data + 0x50, payload_len);
+				buf->size = payload_len;
+				pr_info("%s: unwrapped FwUpI payload (%u bytes) for %s\n",
+					__func__, payload_len, buf->fw_id);
+			}
+		}
 		fw_state_done(&buf->fw_st);
 		break;
 	}

@@ -2907,7 +2907,8 @@ static ssize_t proc_switch_usb_state_write(struct file *file, const char __user 
     }
     if (ts->is_usb_checked != usb_state) {
         ts->is_usb_checked = !!usb_state;
-        mutex_lock(&ts->mutex);
+        if (!mutex_trylock(&ts->mutex))
+            return count;
 #ifdef CONFIG_TOUCHPANEL_ALGORITHM
         switch_kalman_fun(ts, ts->noise_level > 0);
 #endif
