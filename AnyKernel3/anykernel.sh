@@ -47,14 +47,19 @@ fi
 
 write_boot;
 
-# Install matching signed qca_cld3_wlan.ko directly or stage for encrypted /data recovery
+# Install matching signed qca_cld3_wlan.ko in init's mount namespace (in-OS flashers)
+# or stage on /data/local/tmp, /cache, or /metadata (encrypted recovery)
 if [ -f "$home/modules/qca_cld3_wlan.ko" ]; then
-  if [ -d "/data/adb/modules" ]; then
+  NS_CMD=""
+  if command -v nsenter >/dev/null 2>&1 && [ -e /proc/1/ns/mnt ]; then
+    NS_CMD="nsenter --mount=/proc/1/ns/mnt"
+  fi
+
+  if $NS_CMD test -d "/data/adb/modules"; then
     MODDIR="/data/adb/modules/sm7125_ko"
-    mkdir -p "$MODDIR/system/vendor/lib/modules"
-    cp -f "$home/modules/qca_cld3_wlan.ko" "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
-    chmod 0644 "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
-    cat << 'MODPROP' > "$MODDIR/module.prop"
+    $NS_CMD mkdir -p "$MODDIR/system/vendor/lib/modules"
+    cat "$home/modules/qca_cld3_wlan.ko" | $NS_CMD sh -c "cat > '$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko' && chmod 0644 '$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko'"
+    $NS_CMD sh -c "cat << 'MODPROP' > '$MODDIR/module.prop'
 id=sm7125_ko
 name=SM7125 RUI3 Kernel Modules
 version=v1.0
@@ -62,24 +67,24 @@ versionCode=1
 author=flixztried
 description=Signed qca_cld3_wlan.ko matched to RUI3 4.14 kernel
 MODPROP
-    cat << 'PFS' > "$MODDIR/post-fs-data.sh"
+cat << 'PFS' > '$MODDIR/post-fs-data.sh'
 #!/system/bin/sh
-MODDIR=${0%/*}
-for STAGED in /cache/sm7125_ko/qca_cld3_wlan.ko /metadata/sm7125_ko/qca_cld3_wlan.ko; do
-  if [ -f "$STAGED" ]; then
-    mkdir -p "$MODDIR/system/vendor/lib/modules"
-    mv -f "$STAGED" "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
-    chmod 0644 "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
-    rmdir "${STAGED%/*}" 2>/dev/null
+MODDIR=\${0%/*}
+for STAGED in /data/local/tmp/sm7125_ko/qca_cld3_wlan.ko /cache/sm7125_ko/qca_cld3_wlan.ko /metadata/sm7125_ko/qca_cld3_wlan.ko; do
+  if [ -f \"\$STAGED\" ]; then
+    mkdir -p \"\$MODDIR/system/vendor/lib/modules\"
+    mv -f \"\$STAGED\" \"\$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko\"
+    chmod 0644 \"\$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko\"
+    rmdir \"\${STAGED%/*}\" 2>/dev/null
   fi
 done
-insmod "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko" 2>/dev/null
+insmod \"\$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko\" 2>/dev/null
 PFS
-    chmod 0755 "$MODDIR/post-fs-data.sh"
-    rm -f "$MODDIR/disable" "$MODDIR/remove"
+chmod 0755 '$MODDIR/post-fs-data.sh'
+rm -f '$MODDIR/disable' '$MODDIR/remove'"
     ui_print "- Updated signed qca_cld3_wlan.ko in $MODDIR";
   else
-    for STAGE_BASE in /cache /metadata; do
+    for STAGE_BASE in /data/local/tmp /cache /metadata; do
       if [ -d "$STAGE_BASE" ] && mkdir -p "$STAGE_BASE/sm7125_ko" 2>/dev/null; then
         cp -f "$home/modules/qca_cld3_wlan.ko" "$STAGE_BASE/sm7125_ko/qca_cld3_wlan.ko"
         chmod 0644 "$STAGE_BASE/sm7125_ko/qca_cld3_wlan.ko"
