@@ -1,0 +1,62 @@
+name: Build SM7125 RUI3 Kernel
+
+on:
+  push:
+    branches:
+      - rui3-port
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build AnyKernel3 & Signed Wi-Fi Module
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout kernel source with BakaSU submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio curl flex git \
+            kmod libelf-dev libssl-dev python3 tar xz-utils zip zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Cache Neutron Clang 06092026
+        id: cache-neutron
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchains/neutron-clang
+          key: neutron-clang-06092026-x86_64
+
+      - name: Install Neutron Clang 06092026
+        if: steps.cache-neutron.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/toolchains/neutron-clang
+          cd ~/toolchains/neutron-clang
+          curl -fsSL "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" -o antman
+          chmod +x antman
+          ./antman -S=06092026
+
+      - name: Build kernel, sign wlan.ko & package AnyKernel3 zip
+        run: ./build.sh
+
+      - name: Upload AnyKernel3 flashable zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyKernel3-SM7125-RUI3
+          path: out/dist/AnyKernel3-SM7125-RUI3-*.zip
+          if-no-files-found: error
+
+      - name: Upload raw Image and signed qca_cld3_wlan.ko
+        uses: actions/upload-artifact@v4
+        with:
+          name: Image-and-wlan-ko
+          path: |
+            out/arch/arm64/boot/Image
+            out/dist/qca_cld3_wlan.ko
+          if-no-files-found: error
