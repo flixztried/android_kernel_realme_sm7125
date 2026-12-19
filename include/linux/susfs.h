@@ -201,8 +201,6 @@ struct st_susfs_version {
 void susfs_add_sus_path(void __user **user_info);
 void susfs_add_sus_path_loop(void __user **user_info);
 void susfs_set_sus_path_uid_filter(void __user **user_info);
-int susfs_set_priority_uid_filter(void __user *arg);
-bool susfs_is_priority_uid_filtered(uid_t uid);
 void susfs_parse_sus_path_app_strings(void);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 
@@ -247,6 +245,7 @@ void susfs_add_sus_map(void __user **user_info);
 #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
 void susfs_set_priority_uid_filter(void __user **user_info);
 void susfs_parse_priority_app_strings(void);
+bool susfs_is_priority_uid_filtered(uid_t uid);
 #endif // #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
 
 void susfs_set_avc_log_spoofing(void __user **user_info);
@@ -259,10 +258,5 @@ void susfs_start_sdcard_monitor_fn(void);
 
 /* susfs_init */
 void susfs_init(void);
-
-struct st_susfs_priority_uid_filter {
-	char                                    app_strings[SUSFS_APP_STR_BUF_SIZE];
-	int                                     err;
-};
 
 #endif
