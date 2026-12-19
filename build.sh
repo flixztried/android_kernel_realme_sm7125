@@ -35,3 +35,16 @@ mkdir -p out/dist
 llvm-strip --strip-debug out/drivers/staging/qcacld-3.0/wlan.ko -o out/dist/qca_cld3_wlan.ko
 ./out/scripts/sign-file sha512 out/certs/signing_key.pem out/certs/signing_key.x509 out/dist/qca_cld3_wlan.ko
 echo "Signed Wi-Fi module ready: out/dist/qca_cld3_wlan.ko"
+
+if [ -d "AnyKernel3" ]; then
+  AK3_STAGE="out/ak3_stage"
+  rm -rf "$AK3_STAGE"
+  cp -a AnyKernel3 "$AK3_STAGE"
+  mkdir -p "$AK3_STAGE/modules"
+  cp -f out/arch/arm64/boot/Image "$AK3_STAGE/Image"
+  cp -f out/dist/qca_cld3_wlan.ko "$AK3_STAGE/modules/qca_cld3_wlan.ko"
+  ZIP_NAME="AnyKernel3-SM7125-RUI3-$(date +%Y%m%d-%H%M).zip"
+  rm -f out/dist/AnyKernel3-SM7125-RUI3-*.zip
+  (cd "$AK3_STAGE" && zip -r9 "../dist/$ZIP_NAME" . -x '*.git*' > /dev/null)
+  echo "AnyKernel3 flashable zip ready: out/dist/$ZIP_NAME"
+fi
