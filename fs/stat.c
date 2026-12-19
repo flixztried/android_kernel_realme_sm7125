@@ -88,7 +88,7 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 	struct inode *inode = d_backing_inode(path->dentry);
 	int error;
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	u32 susfs_mask = 0;
+	u32 sus_result_mask = 0;
 #endif
 
 	memset(stat, 0, sizeof(*stat));
@@ -98,23 +98,30 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	if (susfs_is_current_app_uid()) {
 		bool is_fuse = false;
-		if (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {
-			susfs_mask = is_fuse ? STATX_SUS_KSTAT_FUSE : STATX_SUS_KSTAT;
+		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
+			sus_result_mask = is_fuse ? STATX_SUS_KSTAT_FUSE : STATX_SUS_KSTAT;
 		}
 	}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 
-	if (inode->i_op->getattr) {
-		error = inode->i_op->getattr(path, stat, request_mask, query_flags);
-		if (error)
-			return error;
-	} else {
-		generic_fillattr(inode, stat);
-	}
+	if (inode->i_op->getattr)
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	/* Keep SUSFS routing flags private, including on FD-based getattr paths. */
-	if (susfs_mask)
-		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, susfs_mask);
+	{
+		int err = inode->i_op->getattr(path, stat, request_mask,
+					    query_flags);
+		if (!err && sus_result_mask)
+			susfs_sus_kstat_spoof_generic_fillattr(inode, stat, sus_result_mask);
+		return err;
+	}
+#else
+		return inode->i_op->getattr(path, stat, request_mask,
+					    query_flags);
+#endif
+
+	generic_fillattr(inode, stat);
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	if (sus_result_mask)
+		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, sus_result_mask);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	return 0;
 }
