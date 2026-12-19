@@ -42,13 +42,14 @@ fi
 
 write_boot;
 
-# Install matching signed qca_cld3_wlan.ko into KSU/BakaSU/Magisk module if rooted
-if [ -f "$home/modules/qca_cld3_wlan.ko" ] && [ -d "/data/adb/modules" ]; then
-  MODDIR="/data/adb/modules/sm7125_ko"
-  mkdir -p "$MODDIR/system/vendor/lib/modules"
-  cp -f "$home/modules/qca_cld3_wlan.ko" "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
-  chmod 0644 "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
-  cat << 'MODPROP' > "$MODDIR/module.prop"
+# Install matching signed qca_cld3_wlan.ko directly or stage for encrypted /data recovery
+if [ -f "$home/modules/qca_cld3_wlan.ko" ]; then
+  if [ -d "/data/adb/modules" ]; then
+    MODDIR="/data/adb/modules/sm7125_ko"
+    mkdir -p "$MODDIR/system/vendor/lib/modules"
+    cp -f "$home/modules/qca_cld3_wlan.ko" "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
+    chmod 0644 "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
+    cat << 'MODPROP' > "$MODDIR/module.prop"
 id=sm7125_ko
 name=SM7125 RUI3 Kernel Modules
 version=v1.0
@@ -56,12 +57,30 @@ versionCode=1
 author=flixztried
 description=Signed qca_cld3_wlan.ko matched to RUI3 4.14 kernel
 MODPROP
-  cat << 'PFS' > "$MODDIR/post-fs-data.sh"
+    cat << 'PFS' > "$MODDIR/post-fs-data.sh"
 #!/system/bin/sh
 MODDIR=${0%/*}
+for STAGED in /cache/sm7125_ko/qca_cld3_wlan.ko /metadata/sm7125_ko/qca_cld3_wlan.ko; do
+  if [ -f "$STAGED" ]; then
+    mkdir -p "$MODDIR/system/vendor/lib/modules"
+    mv -f "$STAGED" "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
+    chmod 0644 "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko"
+    rmdir "${STAGED%/*}" 2>/dev/null
+  fi
+done
 insmod "$MODDIR/system/vendor/lib/modules/qca_cld3_wlan.ko" 2>/dev/null
 PFS
-  chmod 0755 "$MODDIR/post-fs-data.sh"
-  rm -f "$MODDIR/disable" "$MODDIR/remove"
-  ui_print "- Updated signed qca_cld3_wlan.ko in $MODDIR";
+    chmod 0755 "$MODDIR/post-fs-data.sh"
+    rm -f "$MODDIR/disable" "$MODDIR/remove"
+    ui_print "- Updated signed qca_cld3_wlan.ko in $MODDIR";
+  else
+    for STAGE_BASE in /cache /metadata; do
+      if [ -d "$STAGE_BASE" ] && mkdir -p "$STAGE_BASE/sm7125_ko" 2>/dev/null; then
+        cp -f "$home/modules/qca_cld3_wlan.ko" "$STAGE_BASE/sm7125_ko/qca_cld3_wlan.ko"
+        chmod 0644 "$STAGE_BASE/sm7125_ko/qca_cld3_wlan.ko"
+        ui_print "- Staged signed qca_cld3_wlan.ko in $STAGE_BASE/sm7125_ko (will auto-install at boot)";
+        break
+      fi
+    done
+  fi
 fi
