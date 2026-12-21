@@ -81,6 +81,9 @@ int get_vooc_mcu_type(struct oplus_vooc_chip *chip)
 		chg_err("oplus_vooc_chip is not ready, enable stm8s\n");
 		return OPLUS_VOOC_MCU_HWID_STM8S;
 	}
+	if (get_project() == 0x206B1) {
+		return OPLUS_VOOC_ASIC_HWID_RK826;
+	}
 	mcu_hwid_type = oplus_vooc_asic_hwid_check(chip);
 	if (mcu_hwid_type != OPLUS_VOOC_ASIC_HWID_NON_EXIST) {
 		return mcu_hwid_type;
