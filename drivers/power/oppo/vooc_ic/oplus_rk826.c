@@ -123,7 +123,7 @@ typedef struct {
 static struct oplus_vooc_chip *the_chip = NULL;
 struct wakeup_source *rk826_update_wake_lock = NULL;
 
-#ifdef CONFIG_OPLUS_CHARGER_MTK
+#if 1 //def CONFIG_OPLUS_CHARGER_MTK
 #define GTP_SUPPORT_I2C_DMA		0
 #define I2C_MASTER_CLOCK			300
 
@@ -438,36 +438,7 @@ static bool rk826_fw_update_check(struct oplus_vooc_chip *chip)
 		goto fw_update_check_err;
 	}
 
-	for (i = FW_CODE_SIZE_START_ADDR, j=0; i < FW_CODE_SIZE_START_ADDR +2; i++, j++) {
-		mtp_addr_flag = (MTP_ADDR_FLAG | i);
-		ret = oplus_i2c_dma_write(chip->client, REG_MTP_ADDR, 4, (u8 *)(&mtp_addr_flag));
-		if (ret < 0) {
-			chg_err("write mtp addr error\n");
-			goto fw_update_check_err;
-		}
-
-		do {
-			ret  = oplus_i2c_dma_read(chip->client, REG_MTP_SELECT, 4, data_buf);
-			if (ret < 0) {
-				chg_err("read mtp select reg error\n");
-				goto fw_update_check_err;
-			}
-		} while (!(data_buf[1] & 0x01));
-
-		ret = oplus_i2c_dma_read(chip->client, REG_MTP_DATA, 4, data_buf);
-		if (ret < 0) {
-			chg_err("read mtp data error\n");
-			goto fw_update_check_err;
-		}
-		chg_debug("the read FW size data: %d\n", data_buf[0]);
-		fw_size_tmp[j]=data_buf[0];
-	}
-	fw_size=(fw_size_tmp[1]<<8)|fw_size_tmp[0];
-	if((fw_size%128))
-		code_size=(fw_size/128+1)*128+128+64;   //128 is page ,64 is extended space
-	else
-		code_size=(fw_size/128)*128+128+64;   //128 is page ,64 is extended space
-	for (i = code_size - 11, n = chip->fw_data_count - 11; i <= code_size - 4; i++, n++) {
+	for (i = chip->fw_data_count - 11; i <= chip->fw_data_count - 4; i++) {
 		mtp_addr_flag = (MTP_ADDR_FLAG | i);
 		ret = oplus_i2c_dma_write(chip->client, REG_MTP_ADDR, 4, (u8 *)(&mtp_addr_flag));
 		if (ret < 0) {
@@ -489,14 +460,13 @@ static bool rk826_fw_update_check(struct oplus_vooc_chip *chip)
 			goto fw_update_check_err;
 		}
 		chg_debug("the read compare data: %d\n", data_buf[0]);
-		if (i == code_size - 4){
+		if (i == chip->fw_data_count - 4) {
 			chip->fw_mcu_version = data_buf[0];
-			chg_err("fw_mcu_version :0x%x,data_buf:0x%x\n",chip->fw_mcu_version,data_buf[0]);
+			chg_err("fw_mcu_version :0x%x,data_buf:0x%x\n", chip->fw_mcu_version, data_buf[0]);
 		}
-		if (data_buf[0] != chip->firmware_data[n]) {
-			//chg_err("rk826_fw_data check fail\n");
-			//goto fw_update_check_err;
-			fw_type_check_result = 1;
+		if (data_buf[0] != chip->firmware_data[i]) {
+			chg_err("rk826_fw_data check fail\n");
+			goto fw_update_check_err;
 		}
 	}
 	if(fw_type_check_result)
