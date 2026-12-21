@@ -123,7 +123,7 @@ typedef struct {
 static struct oplus_vooc_chip *the_chip = NULL;
 struct wakeup_source *rk826_update_wake_lock = NULL;
 
-#if 1 //def CONFIG_OPLUS_CHARGER_MTK
+#ifdef CONFIG_OPLUS_CHARGER_MTK
 #define GTP_SUPPORT_I2C_DMA		0
 #define I2C_MASTER_CLOCK			300
 
