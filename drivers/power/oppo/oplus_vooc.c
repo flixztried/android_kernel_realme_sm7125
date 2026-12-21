@@ -1713,7 +1713,17 @@ void fw_update_thread(struct work_struct *work)
 			release_firmware(fw);
 			chip->firmware_data = NULL;
 		} else {
-			chg_debug("%s: fw_name request failed, %d\n", __func__, ret);
+			chg_debug("%s: fw_name request failed (%d), falling back to built-in fw\n", __func__, ret);
+			if (chip->vops->fw_check_then_recover) {
+				ret = chip->vops->fw_check_then_recover(chip);
+				if (ret == FW_CHECK_MODE) {
+					chg_debug("update finish, then clean fastchg_dummy , fastchg_started, watch_dog\n");
+					chip->fastchg_dummy_started = false;
+					chip->fastchg_started = false;
+					chip->allow_reading = true;
+					del_timer(&chip->watchdog);
+				}
+			}
 		}
 	}else {
 		ret = chip->vops->fw_check_then_recover(chip);
