@@ -1106,6 +1106,7 @@ update_asic_fw:
 			chg_debug("fw check ok\n");
 		}
 		if (!update_result){
+			gpio_direction_output(chip->vooc_gpio.reset_gpio, 0);
 			msleep(10);
 			oplus_i2c_dma_write(chip->client, REG_SYS0, 4, (u8 *)(&force_dis_update_flag));
 			msleep(2);
