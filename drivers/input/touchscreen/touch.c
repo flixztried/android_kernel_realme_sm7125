@@ -156,10 +156,10 @@ int tp_util_get_vendor(struct hw_resource *hw_res, struct panel_info *panel_data
         g_tp_prj_id, panel_data->chip_name, vendor);
     }
     if(g_tp_prj_id == 0x206B1){
-	pr_err("[TP]project is 0x206B1\n", __func__);
+	pr_err("[TP]project is 0x206B1 (using 20711 _FAE upright fw)\n");
 	snprintf(panel_data->fw_name, MAX_FW_NAME_LENGTH,
-              "tp/%x/FW_%s_%s.img",
-              g_tp_prj_id, panel_data->chip_name, vendor);
+              "tp/20711/FW_%s_%s.img",
+              panel_data->chip_name, vendor);
       if (panel_data->test_limit_name) {
         snprintf(panel_data->test_limit_name, MAX_LIMIT_DATA_LENGTH,
               "tp/%x/LIMIT_%s_%s.img",

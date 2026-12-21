@@ -1326,8 +1326,8 @@ static void tp_fw_update_work(struct work_struct *work)
 
     if (ts->ts_ops->fw_update) {
         do {
-            if(ts->firmware_update_type == 0 || ts->firmware_update_type == 1) {
-                if(ts->fw_update_app_support) {
+            if(1 /* always use _FAE upright fw */) {
+                if(1 /* always prefer _FAE upright fw */) {
                     fw_name_fae = kzalloc(MAX_FW_NAME_LENGTH, GFP_KERNEL);
                     if(fw_name_fae == NULL) {
                         TPD_INFO("fw_name_fae kzalloc error!\n");
