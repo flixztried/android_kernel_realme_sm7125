@@ -210,6 +210,149 @@ cleanup:
 	return ret;
 }
 
+#define HDD_APF_MLD_DROP_PREFIX_LEN	47
+#define HDD_APF_RAM_RESERVE_BYTES	256
+
+/**
+ * hdd_apf_has_mcast_drop() - detect whether an APF program drops multicast
+ * @buf: APF bytecode buffer
+ * @len: APF bytecode length in bytes
+ *
+ * Matches AOSP ApfFilter's IPv4 multicast drop rule:
+ *   LDB R0, [30]; AND R0, 0xf0; ...; JEQ R0, 0xe0, DROP
+ *
+ * Return: true if multicast drop is enabled in the program
+ */
+static bool hdd_apf_has_mcast_drop(const uint8_t *buf, uint32_t len)
+{
+	uint32_t i, j;
+
+	if (!buf || len < 16)
+		return false;
+
+	for (i = 0; i + 12 <= len; i++) {
+		if (buf[i] != 0x0a || buf[i + 1] != 0x1e ||
+		    buf[i + 2] != 0x52 || buf[i + 3] != 0xf0)
+			continue;
+
+		for (j = i + 4; j < i + 12 && j + 2 < len; j++) {
+			if (buf[j] == 0x7c && j + 4 < len &&
+			    buf[j + 3] == 0x00 && buf[j + 4] == 0xe0)
+				return true;
+			if (buf[j] == 0x7a && buf[j + 2] == 0xe0)
+				return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * hdd_apf_build_mld_drop_prefix() - prepend pure APF v2 MLD query drop filter
+ * @orig_buf: original APF bytecode
+ * @orig_len: original APF bytecode length
+ * @out_buf: destination buffer of size orig_len + HDD_APF_MLD_DROP_PREFIX_LEN
+ *
+ * Drops only RFC 3810 MLDv1/v2 General Queries (IPv6, NextHeader=0 HopOpts,
+ * Dst=ff02::1, HopOpts NextHeader=58 / HdrExtLen=0, ICMPv6 Type=130 / Code=0)
+ * in Wi-Fi firmware before waking the host CPU. Leaves RA/NS/NA/RS, MLD
+ * reports, unicast IPv6, IPv4, ARP, and mDNS untouched. All jumps in APF are
+ * PC-relative and all APFv4 data/counter offsets wrap from the end of RAM, so
+ * prepending preserves original program behavior and counter locations.
+ */
+static void hdd_apf_build_mld_drop_prefix(const uint8_t *orig_buf,
+					  uint32_t orig_len, uint8_t *out_buf)
+{
+	uint32_t drop_tgt = orig_len + 1;
+	static const uint8_t prefix_head[42] = {
+		0x12, 0x0c,                   /* LDH R0, [12] (EtherType) */
+		0x84, 0x00, 0x28, 0x86, 0xdd, /* JNE R0, 0x86dd, +40 (->47) */
+		0x0a, 0x14,                   /* LDB R0, [20] (IPv6 NextHdr) */
+		0x82, 0x23, 0x00,             /* JNE R0, 0x00, +35 (->47) */
+		0x6a, 0x26,                   /* LI  R0, 38 (IPv6 Dst offset) */
+		0xa2, 0x0e, 0x10,             /* JNEBS R0, 16, ff02::1, +14 (->47) */
+		0xff, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+		0x12, 0x36,                   /* LDH R0, [54] (HopOpts NH+ExtLen) */
+		0x84, 0x00, 0x07, 0x3a, 0x00, /* JNE R0, 0x3a00, +7 (->47) */
+		0x12, 0x3e,                   /* LDH R0, [62] (ICMPv6 Type+Code) */
+	};
+
+	qdf_mem_copy(out_buf, prefix_head, sizeof(prefix_head));
+	/* 42: JEQ R0, 0x8200, drop_tgt (-> new_len + 1 = DROP_LABEL) */
+	out_buf[42] = 0x7c;
+	out_buf[43] = (drop_tgt >> 8) & 0xff;
+	out_buf[44] = drop_tgt & 0xff;
+	out_buf[45] = 0x82;
+	out_buf[46] = 0x00;
+	qdf_mem_copy(out_buf + HDD_APF_MLD_DROP_PREFIX_LEN, orig_buf, orig_len);
+}
+
+/**
+ * hdd_apf_maybe_prepend_mld_drop() - prepend MLD query drop filter if safe
+ * @adapter: HDD adapter
+ * @hdd_ctx: HDD context
+ * @tag: install path label ("set" or "write")
+ * @offset: APF write offset
+ * @buf: pointer to heap-allocated program buffer (replaced on success)
+ * @length: pointer to chunk length (updated on success)
+ * @program_len: pointer to total program length (updated on success)
+ *
+ * WCN3990 firmware only exposes APFv4 (AOSP MLD offload requires APFv6+).
+ * When a whole STA program is installed with multicast filtering active
+ * (no MulticastLock held), prepend the 47-byte APFv2 MLD query drop prefix.
+ */
+static void hdd_apf_maybe_prepend_mld_drop(struct hdd_adapter *adapter,
+					   struct hdd_context *hdd_ctx,
+					   const char *tag,
+					   uint32_t offset,
+					   uint8_t **buf,
+					   uint32_t *length,
+					   uint32_t *program_len)
+{
+	uint32_t orig_len = *length;
+	uint32_t orig_prog_len = *program_len;
+	bool already_patched;
+	bool has_mcast;
+	uint32_t new_len;
+	uint8_t *patched;
+
+	if (!buf || !*buf || offset != 0 || orig_len < 40)
+		return;
+
+	already_patched = ((*buf)[0] == 0x12 && (*buf)[1] == 0x0c &&
+			   (*buf)[2] == 0x84);
+	has_mcast = !already_patched && hdd_apf_has_mcast_drop(*buf, orig_len);
+
+	if (adapter->device_mode != QDF_STA_MODE ||
+	    (orig_prog_len != 0 && orig_prog_len != orig_len) ||
+	    orig_len + HDD_APF_MLD_DROP_PREFIX_LEN +
+	    HDD_APF_RAM_RESERVE_BYTES > MAX_APF_MEMORY_LEN ||
+	    already_patched || !has_mcast) {
+		hdd_info("APF[%s]: skip MLD drop (mode=%d ver=%u off=%u len=%u prog=%u patched=%d mcast=%d)",
+			 tag, adapter->device_mode, hdd_ctx->apf_version,
+			 offset, orig_len, orig_prog_len,
+			 already_patched, has_mcast);
+		return;
+	}
+
+	new_len = orig_len + HDD_APF_MLD_DROP_PREFIX_LEN;
+	patched = qdf_mem_malloc(new_len);
+	if (!patched) {
+		hdd_err("APF[%s]: alloc failed for MLD drop (len=%u)",
+			tag, new_len);
+		return;
+	}
+
+	hdd_apf_build_mld_drop_prefix(*buf, orig_len, patched);
+	qdf_mem_free(*buf);
+	*buf = patched;
+	*length = new_len;
+	*program_len = new_len;
+	hdd_info("APF[%s]: prepended MLD drop filter (ver=%u len=%u->%u prog=%u)",
+		 tag, hdd_ctx->apf_version, orig_len, new_len, orig_prog_len);
+}
+
 /**
  * hdd_set_reset_apf_offload - Post set/reset apf to SME
  * @hdd_ctx: Hdd context
@@ -281,6 +424,12 @@ static int hdd_set_reset_apf_offload(struct hdd_context *hdd_ctx,
 		goto fail;
 	}
 	apf_set_offload.current_offset = nla_get_u32(tb[APF_CURRENT_OFFSET]);
+
+	hdd_apf_maybe_prepend_mld_drop(adapter, hdd_ctx, "set",
+				       apf_set_offload.current_offset,
+				       &apf_set_offload.program,
+				       &apf_set_offload.current_length,
+				       &apf_set_offload.total_length);
 
 post_sme:
 	hdd_debug("Posting, session_id: %d APF Version: %d filter ID: %d total_len: %d current_len: %d offset: %d",
@@ -389,6 +538,12 @@ hdd_apf_write_memory(struct hdd_adapter *adapter, struct nlattr **tb)
 		return -EINVAL;
 	nla_memcpy(write_mem_params.buf, tb[APF_PROGRAM],
 		   write_mem_params.length);
+
+	hdd_apf_maybe_prepend_mld_drop(adapter, hdd_ctx, "write",
+				       write_mem_params.addr_offset,
+				       &write_mem_params.buf,
+				       &write_mem_params.length,
+				       &write_mem_params.program_len);
 
 	write_mem_params.apf_version = hdd_ctx->apf_version;
 

@@ -857,6 +857,11 @@ int qcom_step_chg_init(struct device *dev,
 		return -EINVAL;
 	}
 
+	if (!step_chg_enable && !sw_jeita_enable) {
+		pr_debug("step_chg and sw_jeita disabled, skipping init\n");
+		return 0;
+	}
+
 	chip = devm_kzalloc(dev, sizeof(*chip), GFP_KERNEL);
 	if (!chip)
 		return -ENOMEM;
