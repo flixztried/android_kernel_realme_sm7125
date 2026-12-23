@@ -109,7 +109,7 @@ static struct oplus_chg_chip *g_charger_chip = NULL;
 #define OPLUS_CHG_DEFAULT_CHARGING_CURRENT	512
 #define CHG_VOLT_7500MV 7500
 
-int enable_charger_log = 0;
+int enable_charger_log = 1;
 int charger_abnormal_log = 0;
 int tbatt_pwroff_enable = 1;
 static int mcu_status = 0;
@@ -417,22 +417,14 @@ static int oplus_get_chg_current_max_ua(struct oplus_chg_chip *chip, bool is_ac)
 		return max_t(int, curr_ma, type_ma) * 1000;
 	}
 
-	pd_ma = oplus_chg_get_pd_icl_ma();
-	if (pd_ma == 0)
-		return 0;
-
-	usb_min_ma = oplus_chg_usb_min_limit_ma(chip);
-	type_ma = oplus_chg_get_type_input_limit_ma(chip, chip->charger_type, pd_ma);
-	if (type_ma < 0)
-		type_ma = (pd_ma > 0) ? pd_ma : usb_min_ma;
-
-	aicl_ma = (chip->chg_ops && chip->chg_ops->get_dyna_aicl_result)
-		? chip->chg_ops->get_dyna_aicl_result() : 0;
-	eff_ma = (aicl_ma > 0) ? min(aicl_ma, type_ma) : type_ma;
-	if (eff_ma < usb_min_ma)
-		eff_ma = usb_min_ma;
-
-	return eff_ma * 1000;
+	/*
+	 * In oplus gauge, negative current means charging; positive means
+	 * discharging/idle. Keep a 1 uA floor while a source is active so
+	 * healthd computes nonzero power and preserves voltage_max instead
+	 * of leaving maxChargingVoltage at 0 (which Android displays as 5V)
+	 * during transient SuperDart handshake/retry dips.
+	 */
+	return (curr_ma < 0) ? (-curr_ma * 1000) : 1;
 }
 
 static int oplus_get_chg_voltage_max_uv(struct oplus_chg_chip *chip, bool is_ac)
@@ -440,21 +432,24 @@ static int oplus_get_chg_voltage_max_uv(struct oplus_chg_chip *chip, bool is_ac)
 	int batt_v;
 	int mv;
 
-	if (!oplus_chg_is_source_active(chip, is_ac))
+	if (!chip)
 		return 0;
 
-	mv = (chip->charger_volt >= 4000)
-		? chip->charger_volt : oplus_chg_get_charger_voltage();
-	if (mv < 4000) {
-		if (oplus_vooc_get_fastchg_started() == true) {
-			batt_v = chip->batt_volt > 0 ? chip->batt_volt
-				: oplus_gauge_get_prev_batt_mvolts();
-			batt_v *= (chip->vbatt_num == 2 ? 2 : 1);
-			mv = batt_v > 0 ? batt_v : 5000;
-		} else {
-			mv = 5000;
-		}
-	}
+	/*
+	 * Keep reporting live pack voltage across transient plug-in and
+	 * SuperDart retry gaps so AOSP BatteryStatus does not replace 0
+	 * with its 5V default.
+	 */
+	(void)is_ac;
+	batt_v = (chip->batt_volt > 0)
+		? chip->batt_volt
+		: (oplus_vooc_get_fastchg_started()
+			? oplus_gauge_get_prev_batt_mvolts()
+			: oplus_gauge_get_batt_mvolts());
+	mv = batt_v * (chip->vbatt_num == 2 ? 2 : 1);
+	if (mv <= 0)
+		mv = (chip->charger_volt > 0)
+			? chip->charger_volt : oplus_chg_get_charger_voltage();
 
 	return mv * 1000;
 }
@@ -6015,7 +6010,7 @@ static void oplus_chg_get_battery_data(struct oplus_chg_chip *chip)
 		chip->temperature = oplus_chg_match_temp_for_chging();
 		chip->soc = oplus_gauge_get_batt_soc();
 		chip->batt_fcc = oplus_gauge_get_batt_fcc() * chip->vbatt_num;
-		chip->batt_cc = oplus_gauge_get_batt_cc() * chip->vbatt_num;
+		chip->batt_cc = oplus_gauge_get_batt_cc();
 		chip->batt_soh = oplus_gauge_get_batt_soh();
 		chip->batt_rm = oplus_gauge_get_remaining_capacity() * chip->vbatt_num;
 	}
@@ -8287,9 +8282,6 @@ static void oplus_chg_update_work(struct work_struct *work)
 			oplus_chg_get_chargerid_voltage(chip);
 			oplus_chg_fast_switch_check(chip);
 			oplus_chg_chargerid_switch_check(chip);
-			oplus_chg_qc_config(chip);
-			oplus_chg_pdqc_to_normal(chip);
-			oplus_chg_ibatt_check_and_set(chip);
 		}
 	} else {
 		chip->applied_pd_icl_ma = -ENODATA;

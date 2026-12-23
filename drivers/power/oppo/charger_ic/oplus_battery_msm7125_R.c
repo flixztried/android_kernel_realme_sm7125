@@ -4083,9 +4083,6 @@ int smblib_get_prop_usb_online(struct smb_charger *chg,
 	int rc = 0;
 	u8 stat;
 
-	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC)
-		return smblib_get_prop_usb_present(chg, val);
-
 #ifdef VENDOR_EDIT
 
 	if (usb_online_status == true) {
@@ -4306,14 +4303,6 @@ int smblib_get_prop_usb_voltage_now(struct smb_charger *chg,
 	union power_supply_propval pval = {0, };
 	int rc, ret = 0;
 	u8 reg;
-
-	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC) {
-		if (smblib_get_prop_usb_present(chg, &pval) == 0 && pval.intval)
-			val->intval = 5000000;
-		else
-			val->intval = 0;
-		return 0;
-	}
 
 	mutex_lock(&chg->adc_lock);
 
@@ -9644,7 +9633,6 @@ int smblib_init(struct smb_charger *chg)
 		smblib_pr_lock_clear_work);
 	INIT_DELAYED_WORK(&chg->regist_pd, register_oplus_pdsvooc_svid);
 	setup_timer(&chg->apsd_timer, apsd_timer_cb, (unsigned long)chg);
-	mutex_init(&chg->adc_lock);
 
 	if (chg->wa_flags & CHG_TERMINATION_WA) {
 		INIT_WORK(&chg->chg_termination_work,
@@ -10713,12 +10701,6 @@ void oplus_get_usbtemp_volt(struct oplus_chg_chip *chip)
 	if (!chip) {
 		printk(KERN_ERR "[OPLUS_CHG][%s]: smb5_chg not ready!\n", __func__);
 		return ;
-	}
-
-	if (ktime_get_boottime_ns() < 45ULL * NSEC_PER_SEC) {
-		chip->usbtemp_volt_l = USBTEMP_DEFAULT_VOLT_VALUE_MV;
-		chip->usbtemp_volt_r = USBTEMP_DEFAULT_VOLT_VALUE_MV;
-		return;
 	}
 
 	chg = &chip->pmic_spmi.smb5_chip->chg;
@@ -11905,26 +11887,61 @@ static int oplus_get_otg_online_status(void)
 
 static int oplus_set_otg_switch_status(bool value)
 {
+	static DEFINE_MUTEX(otg_switch_lock);
 	int rc;
 	u8 stat;
+	bool prev_ui, prev_otg, sink_attached;
+	enum power_supply_typec_mode typec_mode;
 	struct smb_charger *chg;
 
 	if (!g_oplus_chip || !g_oplus_chip->pmic_spmi.smb5_chip)
 		return -ENODEV;
 
 	chg = &g_oplus_chip->pmic_spmi.smb5_chip->chg;
+
+	mutex_lock(&otg_switch_lock);
+
 	rc = smblib_read(chg, USBIN_BASE + INT_RT_STS_OFFSET, &stat);
 	if (rc < 0)
-		return rc;
+		goto out;
+
+	typec_mode = smblib_get_prop_typec_mode(chg);
+	sink_attached = (typec_mode >= POWER_SUPPLY_TYPEC_SINK &&
+			 typec_mode <= POWER_SUPPLY_TYPEC_POWERED_CABLE_ONLY);
 
 	/* Leave both ends of a PD contract to the policy engine. A power
 	 * role swap must be negotiated without disconnecting the data link.
 	 * On detach, the idle role is derived from ui_otg_switch.
+	 * For a non-PD sink accessory, OTG VBUS boost keeps
+	 * USBIN_PLUGIN_RT_STS_BIT asserted, so do not defer disabling OTG.
 	 */
-	if ((stat & USBIN_PLUGIN_RT_STS_BIT) || chg->pd_active ||
-	    chg->pr_swap_in_progress) {
+	if (chg->pd_active || chg->pr_swap_in_progress ||
+	    ((stat & USBIN_PLUGIN_RT_STS_BIT) && !sink_attached)) {
 		WRITE_ONCE(g_oplus_chip->ui_otg_switch, value);
-		return 0;
+		rc = 0;
+		goto out;
+	}
+
+	prev_ui = READ_ONCE(g_oplus_chip->ui_otg_switch);
+	prev_otg = g_oplus_chip->otg_switch;
+	WRITE_ONCE(g_oplus_chip->ui_otg_switch, value);
+	g_oplus_chip->otg_switch = value;
+
+	if (!value && sink_attached) {
+		/* Force a CC detach so USB host, audio, and 5V OTG boost tear
+		 * down immediately, then return to sink-only mode.
+		 */
+		rc = smblib_masked_write(chg, TYPE_C_MODE_CFG_REG,
+				TYPEC_POWER_ROLE_CMD_MASK | TYPEC_TRY_MODE_MASK,
+				TYPEC_DISABLE_CMD_BIT);
+		if (rc < 0) {
+			WRITE_ONCE(g_oplus_chip->ui_otg_switch, prev_ui);
+			g_oplus_chip->otg_switch = prev_otg;
+			goto out;
+		}
+
+		chg->power_role = POWER_SUPPLY_TYPEC_PR_NONE;
+		msleep(100);
 	}
 
 	/* Try.SNK prefers charging from a dual-role laptop while retaining
@@ -11933,13 +11950,18 @@ static int oplus_set_otg_switch_status(bool value)
 	rc = smblib_masked_write(chg, TYPE_C_MODE_CFG_REG,
 			TYPEC_POWER_ROLE_CMD_MASK | TYPEC_TRY_MODE_MASK,
 			value ? EN_TRY_SNK_BIT : EN_SNK_ONLY_BIT);
-	if (rc < 0)
-		return rc;
+	if (rc < 0) {
+		if (value || !sink_attached) {
+			WRITE_ONCE(g_oplus_chip->ui_otg_switch, prev_ui);
+			g_oplus_chip->otg_switch = prev_otg;
+		}
+		goto out;
+	}
 
 	chg->power_role = value ? POWER_SUPPLY_TYPEC_PR_DUAL : POWER_SUPPLY_TYPEC_PR_SINK;
-	g_oplus_chip->otg_switch = value;
-	WRITE_ONCE(g_oplus_chip->ui_otg_switch, value);
-	return 0;
+out:
+	mutex_unlock(&otg_switch_lock);
+	return rc;
 }
 #endif /* VENDOR_EDIT */
 
@@ -13484,6 +13506,12 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
+#ifdef VENDOR_EDIT
+		if (g_oplus_chip && g_oplus_chip->batt_cc > 0) {
+			val->intval = g_oplus_chip->batt_cc;
+			break;
+		}
+#endif
 		rc = smblib_get_prop_from_bms(chg,
 				POWER_SUPPLY_PROP_CYCLE_COUNT, val);
 		break;
@@ -15921,9 +15949,6 @@ static int oplus_chg_set_input_current(int current_ma)
 		i = i - 1;
 		goto aicl_boost_back;
 	}
-
-	if (ktime_get_boottime_ns() < 35ULL * NSEC_PER_SEC)
-		return 0;
 
 	if (oplus_chg_is_suspend_status() && oplus_chg_is_usb_present()
 		&& oplus_chg_is_normal_mode()) {

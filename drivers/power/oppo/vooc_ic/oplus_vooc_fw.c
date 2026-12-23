@@ -81,9 +81,6 @@ int get_vooc_mcu_type(struct oplus_vooc_chip *chip)
 		chg_err("oplus_vooc_chip is not ready, enable stm8s\n");
 		return OPLUS_VOOC_MCU_HWID_STM8S;
 	}
-	if (get_project() == 0x206B1) {
-		return OPLUS_VOOC_ASIC_HWID_RK826;
-	}
 	mcu_hwid_type = oplus_vooc_asic_hwid_check(chip);
 	if (mcu_hwid_type != OPLUS_VOOC_ASIC_HWID_NON_EXIST) {
 		return mcu_hwid_type;
@@ -1336,10 +1333,21 @@ int opchg_read_ap_data(struct oplus_vooc_chip *chip)
 
 #define LIMIT_CURRENT	0x1
 #define ALLOW_DATA	0x2
+static void opchg_send_reply_bit(struct oplus_vooc_chip *chip, int bit_val)
+{
+	gpio_set_value(chip->vooc_gpio.data_gpio, bit_val);
+	usleep_range(80, 120);
+	opchg_set_clock_active(chip);
+	usleep_range(1000, 1000);
+	opchg_set_clock_sleep(chip);
+	usleep_range(19000, 19000);
+}
+
 void opchg_reply_mcu_data(struct oplus_vooc_chip *chip, int ret_info, int device_type)
 {
 	int i = 0;
 	int reply_counts = 0;
+	int bit_val = 0;
 
 	if (chip->vooc_multistep_adjust_current_support == false) {
 		reply_counts = 3;
@@ -1366,28 +1374,18 @@ void opchg_reply_mcu_data(struct oplus_vooc_chip *chip, int ret_info, int device
 		}
 #endif
 		for (i = 1; i < reply_counts; i++) {
-			gpio_set_value(chip->vooc_gpio.data_gpio, (ret_info >> (reply_counts - i - 1)) & 0x01);
-			chg_debug("send_bit[%d] = %d\n", i, (ret_info >> (reply_counts - i - 1)) & 0x01);
-			opchg_set_clock_active(chip);
-			usleep_range(1000, 1000);
-			opchg_set_clock_sleep(chip);
-			usleep_range(19000, 19000);
+			bit_val = (ret_info >> (reply_counts - i - 1)) & 0x01;
+			opchg_send_reply_bit(chip, bit_val);
+			chg_debug("send_bit[%d] = %d\n", i, bit_val);
 		}
-		gpio_set_value(chip->vooc_gpio.data_gpio, device_type);
+		opchg_send_reply_bit(chip, device_type);
 		chg_debug("i=%d, device_type = %d\n", i, device_type);
-		opchg_set_clock_active(chip);
-		usleep_range(1000, 1000);
-		opchg_set_clock_sleep(chip);
-		usleep_range(19000, 19000);
 	} else {
 		chip->w_soc_temp_to_mcu = false;
 		for (i = 0; i < reply_counts; i++) {
-			gpio_set_value(chip->vooc_gpio.data_gpio, (ret_info >> (reply_counts - i - 1)) & 0x01);
-			chg_debug("send_bit[%d] = %d\n", i, (ret_info >> (reply_counts - i - 1)) & 0x01);
-			opchg_set_clock_active(chip);
-			usleep_range(1000, 1000);
-			opchg_set_clock_sleep(chip);
-			usleep_range(19000, 19000);
+			bit_val = (ret_info >> (reply_counts - i - 1)) & 0x01;
+			opchg_send_reply_bit(chip, bit_val);
+			chg_debug("send_bit[%d] = %d\n", i, bit_val);
 		}
 	}
 }
@@ -1397,24 +1395,24 @@ void opchg_reply_mcu_data_4bits
 		(struct oplus_vooc_chip *chip, int ret_info, int device_type)
 {
 	int i = 0;
+	int bit_val = 0;
 	for (i = 0; i < 4; i++) {
 		if (i == 0) {					/*tell mcu1503 device_type*/
-			gpio_set_value(chip->vooc_gpio.data_gpio, ret_info >> 2);
-			chg_err("first_send_bit = %d\n", ret_info >> 2);
+			bit_val = ret_info >> 2;
+			opchg_send_reply_bit(chip, bit_val);
+			chg_err("first_send_bit = %d\n", bit_val);
 		} else if (i == 1) {
-			gpio_set_value(chip->vooc_gpio.data_gpio, (ret_info >> 1) & 0x1);
-			chg_err("second_send_bit = %d\n", (ret_info >> 1) & 0x1);
+			bit_val = (ret_info >> 1) & 0x1;
+			opchg_send_reply_bit(chip, bit_val);
+			chg_err("second_send_bit = %d\n", bit_val);
 		} else if (i == 2) {
-			gpio_set_value(chip->vooc_gpio.data_gpio, ret_info & 0x1);
-			chg_err("third_send_bit = %d\n", ret_info & 0x1);
-		}else {
-			gpio_set_value(chip->vooc_gpio.data_gpio, device_type);
+			bit_val = ret_info & 0x1;
+			opchg_send_reply_bit(chip, bit_val);
+			chg_err("third_send_bit = %d\n", bit_val);
+		} else {
+			opchg_send_reply_bit(chip, device_type);
 			chg_err("device_type = %d\n", device_type);
 		}
-		opchg_set_clock_active(chip);
-		usleep_range(1000, 1000);
-		opchg_set_clock_sleep(chip);
-		usleep_range(19000, 19000);
 	}
 }
 

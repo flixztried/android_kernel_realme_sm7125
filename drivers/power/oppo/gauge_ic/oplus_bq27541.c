@@ -1700,7 +1700,7 @@ static int bq27541_get_average_current(void)
 		ret = bq27541_read_i2c(gauge_ic->cmd_addr.reg_ai, &curr);
 		if (ret) {
 			dev_err(gauge_ic->dev, "error reading current.\n");
-			return gauge_ic->current_pre;
+			return -gauge_ic->current_pre;
 		}
 	} else {
 		return -gauge_ic->current_pre;
